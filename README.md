@@ -105,6 +105,29 @@ The port needs two things, and they must come from the **same game build**:
 2. **Data** — `com.ea.games.r3_row/files/.depot`: tracks, cars, audio, GUI. Several GB
    compressed; the extracted folder is ~8.5 GB.
 
+### Where to get them — Project Resurrection
+
+Both files are distributed by **[Project Resurrection](https://prr3.devel60.net/)**, the community
+project that keeps RR3 installable and playable after EA shut the game down. Direct links:
+
+| What | Direct link |
+| --- | --- |
+| **APK** (latest build, b62) | [rr3-apk.devel60.net/rr3-b62.apk](https://rr3-apk.devel60.net/rr3-b62.apk) |
+| **Data pack — Adreno** (most tested here) | [com.ea.games.r3_row_adreno.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_adreno.zip) |
+| Data pack — Mali | [com.ea.games.r3_row_mali.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_mali.zip) |
+| Data pack — Xclipse / Tegra | [com.ea.games.r3_row_xclipse-002.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_xclipse-002.zip) |
+| Data pack — PowerVR | [com.ea.games.r3_row_powervr-002.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_powervr-002.zip) |
+| All asset zips (browse) | [rr3-upload.devel60.net/asset_zips/](https://rr3-upload.devel60.net/asset_zips/) |
+| Install guide | [prr3.devel60.net/getting_started](https://prr3.devel60.net/getting_started/) |
+| Manual install guide | [prr3.devel60.net/manual-install](https://prr3.devel60.net/manual-install/) |
+| Project site / FAQ / issues | [prr3.devel60.net](https://prr3.devel60.net/) · [FAQ](https://prr3.devel60.net/faq/) · [troubleshooting](https://prr3.devel60.net/troubleshoot/) |
+| Community | [Discord](https://discord.gg/project-resurrection-official-server-1482888689854971997) |
+
+A stock vanilla APK also works — this port was verified against the plain **14.0.1** build, and
+the preservation mirror at [viduxsh.github.io/Project_RR3](https://viduxsh.github.io/Project_RR3)
+keeps that exact APK. Whichever you pick, use an APK and a data pack from the **same build**,
+otherwise the game decides its assets are out of date and asks to re-download them.
+
 Judge a pack by the checker, not its size:
 
 ```bash
@@ -214,6 +237,7 @@ This macOS build is a fork of it — see *Credits* below. That project is unchan
   nothing here to build on.
 * **Real Racing 3** © Electronic Arts / Firemonkeys Studios. All trademarks, binaries and game
   assets remain theirs; nothing of it is redistributed here.
+* [Project Resurrection](https://prr3.devel60.net/) — community APK and data-pack distribution for Real Racing 3
 * [azahar-emu/dynarmic](https://github.com/azahar-emu/dynarmic) — ARM64 JIT
 * [google/angle](https://github.com/google/angle) — GLES over Metal
 * [libsdl-org/SDL](https://github.com/libsdl-org/SDL) — windowing, CoreAudio, input
