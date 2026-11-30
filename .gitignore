@@ -5,6 +5,8 @@ com.ea.games.r3_row/
 port/work_bins/
 port/userdata/
 port/build/
+port/build-mac/
+port/run/
 port/third_party/
 port/tools/
 port/analysis/
@@ -20,3 +22,4 @@ dist/
 *.bak
 *.png
 *.zip
+.DS_Store

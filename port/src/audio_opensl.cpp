@@ -244,7 +244,11 @@ void OpenSlBridge::OpenSdlAudio(int rate, int channels) {
     sample_rate_ = have.freq;
     channels_ = have.channels;
     SDL_PauseAudioDevice(sdl_dev_, (play_state_ == kSlPlayStatePlaying) ? 0 : 1);
+#ifdef __APPLE__
+    std::fprintf(stdout, "[AUDIO] OpenSL ES -> SDL2 CoreAudio ready (%d Hz, %d ch, S16)\n",
+#else
     std::fprintf(stdout, "[AUDIO] OpenSL ES -> SDL2 WASAPI ready (%d Hz, %d ch, S16)\n",
+#endif
                  sample_rate_, channels_);
 }
 

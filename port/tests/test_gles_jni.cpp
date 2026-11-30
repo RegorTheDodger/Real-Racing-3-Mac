@@ -4,11 +4,15 @@
 #include "gles_bridge.h"
 #include "java_firemint.h"
 #include "jni_env.h"
+#include "platform_mac.h"
 #include "vfs.h"
 
 #include <SDL.h>
 #include <SDL_syswm.h>
 #include <windows.h>
+
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -38,10 +42,16 @@ void test_angle_and_guest_gl() {
     SDL_Window* win = SDL_CreateWindow("RR3 GL Test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                        320, 240, SDL_WINDOW_HIDDEN);
     CHECK(win != nullptr);
+#ifdef __APPLE__
+    void* native_window = Rr3GetRenderLayerForSDLWindow(win);
+    CHECK(native_window != nullptr);
+#else
     SDL_SysWMinfo wm{};
     SDL_VERSION(&wm.version);
     CHECK(SDL_GetWindowWMInfo(win, &wm));
     CHECK(wm.info.win.window != nullptr);
+    void* native_window = wm.info.win.window;
+#endif
 
     CpuRuntime cpu;
     ElfLoader loader(cpu);
@@ -55,7 +65,7 @@ void test_angle_and_guest_gl() {
     cfg.msaa_samples = 0;
     cfg.vsync = false;
 
-    CHECK(gles.Init(wm.info.win.window, 320, 240, cfg));
+    CHECK(gles.Init(static_cast<HWND>(native_window), 320, 240, cfg));
     gles.RegisterSymbols(loader);
 
     std::string renderer = gles.GlRenderer();
@@ -222,9 +232,15 @@ void test_multi_gpu_extensions_and_decoders() {
         SDL_Window* win = SDL_CreateWindow("RR3 Multi-GPU Test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                            160, 120, SDL_WINDOW_HIDDEN);
         CHECK(win != nullptr);
+#ifdef __APPLE__
+        void* native_window = Rr3GetRenderLayerForSDLWindow(win);
+        CHECK(native_window != nullptr);
+#else
         SDL_SysWMinfo wm{};
         SDL_VERSION(&wm.version);
         CHECK(SDL_GetWindowWMInfo(win, &wm));
+        void* native_window = wm.info.win.window;
+#endif
 
         PcConfig cfg{};
         cfg.width = 160;
@@ -236,7 +252,7 @@ void test_multi_gpu_extensions_and_decoders() {
             CpuRuntime cpu;
             GlesBridge gles(cpu);
             gles.SetTargetGpuFormat(fmt);
-            CHECK(gles.Init(wm.info.win.window, 160, 120, cfg));
+            CHECK(gles.Init(static_cast<HWND>(native_window), 160, 120, cfg));
             std::string ext = gles.GuestExtensions();
             gles.Shutdown();
             return ext;
@@ -441,13 +457,206 @@ void test_keyboard_text_input() {
 
 } // namespace
 
+void test_utf8_utf16_codec() {
+    using U16 = std::vector<uint16_t>;
+    CHECK(JniUtf8ToUtf16("RR3PC") == (U16{'R', 'R', '3', 'P', 'C'}));
+    CHECK(JniUtf8ToUtf16("caf\xC3\xA9") == (U16{'c', 'a', 'f', 0x00E9}));
+    CHECK(JniUtf8ToUtf16("\xE2\x82\xAC") == (U16{0x20AC}));
+    CHECK(JniUtf8ToUtf16("\xF0\x9F\x8F\x8E") == (U16{0xD83C, 0xDFCE})); // U+1F3CE
+    // Invalid lead byte, overlong forms, surrogate range: all become U+FFFD.
+    CHECK(JniUtf8ToUtf16("\xFF") == (U16{0xFFFD}));
+    CHECK(JniUtf8ToUtf16("\xC0\x80") == (U16{0xFFFD}));
+    CHECK(JniUtf8ToUtf16("\xE0\x80\x80") == (U16{0xFFFD}));
+    CHECK(JniUtf8ToUtf16("\xED\xA0\x80") == (U16{0xFFFD}));
+    const U16 round = JniUtf8ToUtf16("caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x8F\x8E");
+    CHECK(JniUtf16ToUtf8(round.data(), round.size()) == "caf\xC3\xA9 \xE2\x82\xAC \xF0\x9F\x8F\x8E");
+    const U16 lone{0xD83C, 'x'};
+    CHECK(JniUtf16ToUtf8(lone.data(), lone.size()) == "\xEF\xBF\xBDx");
+    std::printf("  [PASS] test_utf8_utf16_codec (2/3/4-byte round-trip, invalid/overlong/surrogate -> U+FFFD)\n");
+}
+
+void test_glyphvector_text_blit() {
+    SDL_SetMainReady();
+    CHECK(SDL_Init(SDL_INIT_VIDEO) == 0);
+    SDL_Window* win = SDL_CreateWindow("RR3 GlyphVector Test", SDL_WINDOWPOS_UNDEFINED,
+                                       SDL_WINDOWPOS_UNDEFINED, 160, 120, SDL_WINDOW_HIDDEN);
+    CHECK(win != nullptr);
+#ifdef __APPLE__
+    void* native_window = Rr3GetRenderLayerForSDLWindow(win);
+#else
+    SDL_SysWMinfo wm{};
+    SDL_VERSION(&wm.version);
+    CHECK(SDL_GetWindowWMInfo(win, &wm));
+    void* native_window = wm.info.win.window;
+#endif
+    CHECK(native_window != nullptr);
+
+    PcConfig cfg{};
+    cfg.width = 160;
+    cfg.height = 120;
+    cfg.render_scale = 1.0f;
+    cfg.vsync = false;
+
+    CpuRuntime cpu;
+    ElfLoader loader(cpu);
+    GlesBridge gles(cpu);
+    FakeJvm jvm(cpu);
+    LayeredVfs vfs;
+    CHECK(gles.Init(static_cast<HWND>(native_window), 160, 120, cfg));
+    {
+        FiremintRuntime firemint(cpu, loader, gles, jvm, vfs, cfg);
+        firemint.RegisterClasses();
+
+        auto* font_cls = jvm.FindClassDef("com/firemint/realracing/Font");
+        auto* gv_cls = jvm.FindClassDef("com/firemint/realracing/GlyphVector");
+        CHECK(font_cls != nullptr && gv_cls != nullptr);
+        auto it_font_init = font_cls->methods.find("init");
+        auto it_gv_init = gv_cls->methods.find("init");
+        auto it_para = gv_cls->methods.find("initWithParagraph");
+        auto it_create = gv_cls->methods.find("createTexture");
+        auto it_render = gv_cls->methods.find("renderToTexture");
+        CHECK(it_font_init != font_cls->methods.end());
+        CHECK(it_gv_init != gv_cls->methods.end());
+        CHECK(it_para != gv_cls->methods.end());
+        CHECK(it_create != gv_cls->methods.end());
+        CHECK(it_render != gv_cls->methods.end());
+
+        uint64_t font = jvm.NewObjectInstance("com/firemint/realracing/Font");
+        CHECK(font != 0);
+        // The missing path deliberately exercises the system-font fallback (Helvetica/Segoe).
+        CHECK(it_font_init->second(jvm, font,
+                                   {JniVal::Obj(jvm.NewStringUtf("/nonexistent/font.ttf")),
+                                    JniVal::Bool(false), JniVal::Bool(false),
+                                    JniVal::Float(48.0f), JniVal::Float(1.0f)})
+                  .AsBool());
+
+        // Reads a texture back and returns the rows that carry glyph coverage. Rows are in
+        // GL order (row 0 is the bottom and is exactly the GlyphVector blit's dy == 0), so
+        // they compare directly with the shim's baseline-relative row math.
+        auto ink_span = [](int tex, int tw, int th, std::vector<int>& rows,
+                           std::vector<int>& cols) {
+            std::vector<uint8_t> px(static_cast<size_t>(tw) * th * 4, 0);
+            GLuint fbo = 0;
+            glGenFramebuffers(1, &fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                   static_cast<GLuint>(tex), 0);
+            CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, tw, th, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glDeleteFramebuffers(1, &fbo);
+            rows.clear();
+            for (int y = 0; y < th; ++y) {
+                bool any = false;
+                for (int x = 0; x < tw && !any; ++x)
+                    any = px[(static_cast<size_t>(y) * tw + x) * 4 + 3] > 32;
+                if (any) rows.push_back(y);
+            }
+            cols.clear();
+            for (int x = 0; x < tw; ++x) {
+                bool any = false;
+                for (int y = 0; y < th && !any; ++y)
+                    any = px[(static_cast<size_t>(y) * tw + x) * 4 + 3] > 32;
+                if (any) cols.push_back(x);
+            }
+        };
+
+        // 1. Single line: the whole baseline-relative ink box must reach the texture. The
+        //    pre-fix blit dropped everything above the baseline, leaving ~2 rows at the top.
+        {
+            uint64_t gv = jvm.NewObjectInstance("com/firemint/realracing/GlyphVector");
+            CHECK(gv != 0);
+            it_gv_init->second(jvm, gv, {JniVal::Obj(font), JniVal::Obj(jvm.NewStringUtf("Hg"))});
+            CHECK(it_create->second(jvm, gv, {}).AsBool());
+            const int tex = jvm.GetInstanceField(gv, "texId").AsInt();
+            const int tw = jvm.GetInstanceField(gv, "texWidth").AsInt();
+            const int th = jvm.GetInstanceField(gv, "texHeight").AsInt();
+            const int want_h = static_cast<int>(jvm.GetInstanceField(gv, "pixelBoundsH").AsFloat());
+            const int want_w = static_cast<int>(jvm.GetInstanceField(gv, "pixelBoundsW").AsFloat());
+            CHECK(tex > 0 && tw >= 32 && th >= 32 && want_h >= 20 && want_w >= 40);
+            std::vector<int> rows;
+            std::vector<int> cols;
+            ink_span(tex, tw, th, rows, cols);
+            CHECK(!rows.empty());
+            CHECK(!cols.empty());
+            // The run origin sits at the glyph's left side bearing (~3 px at 48 px), so the
+            // useful assertion is that no ink was clipped: the span covers the ink box.
+            CHECK(cols.front() <= 8);
+            CHECK(cols.back() - cols.front() + 1 >= want_w - 3);
+            CHECK(rows.front() <= 2);
+            CHECK(rows.back() >= want_h - 3);
+            CHECK(rows.back() - rows.front() + 1 >= want_h - 4);
+        }
+
+        // 2. Two-line paragraph: both lines must be present, separated by a blank row, and
+        //    the ink must span the reported pixel height (same baseline bug, paragraph path).
+        {
+            uint64_t gv = jvm.NewObjectInstance("com/firemint/realracing/GlyphVector");
+            CHECK(gv != 0);
+            it_para->second(jvm, gv,
+                            {JniVal::Obj(font), JniVal::Obj(jvm.NewStringUtf("Hg\nHg")),
+                             JniVal::Float(0.0f), JniVal::Float(0.0f), JniVal::Int(0),
+                             JniVal::Int(0)});
+            CHECK(it_create->second(jvm, gv, {}).AsBool());
+            const int tex = jvm.GetInstanceField(gv, "texId").AsInt();
+            const int tw = jvm.GetInstanceField(gv, "texWidth").AsInt();
+            const int th = jvm.GetInstanceField(gv, "texHeight").AsInt();
+            const int want_h = static_cast<int>(jvm.GetInstanceField(gv, "pixelBoundsH").AsFloat());
+            CHECK(tex > 0 && want_h >= 40);
+            std::vector<int> rows;
+            std::vector<int> cols;
+            ink_span(tex, tw, th, rows, cols);
+            CHECK(rows.size() >= 20);
+            CHECK(rows.front() <= 2);
+            CHECK(rows.back() - rows.front() + 1 >= static_cast<int>(want_h * 0.85f));
+            bool gap = false;
+            for (size_t i = 1; i + 1 < rows.size(); ++i) {
+                if (rows[i] + 1 < rows[i + 1]) gap = true;
+            }
+            CHECK(gap);
+        }
+
+        // 3. renderToTexture on an RGBA target (what createTexture allocates): the upload
+        //    must land, centred, instead of silently failing as GL_LUMINANCE -> RGBA.
+        {
+            uint64_t gv = jvm.NewObjectInstance("com/firemint/realracing/GlyphVector");
+            CHECK(gv != 0);
+            it_gv_init->second(jvm, gv, {JniVal::Obj(font), JniVal::Obj(jvm.NewStringUtf("Hg"))});
+            GLuint target = 0;
+            glGenTextures(1, &target);
+            glBindTexture(GL_TEXTURE_2D, target);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 128, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            CHECK(it_render->second(jvm, gv,
+                                    {JniVal::Int(static_cast<int>(target)), JniVal::Int(128),
+                                     JniVal::Int(64), JniVal::Float(1.0f)})
+                      .AsBool());
+            std::vector<int> rows;
+            std::vector<int> cols;
+            ink_span(static_cast<int>(target), 128, 64, rows, cols);
+            glDeleteTextures(1, &target);
+            CHECK(rows.size() >= 20);
+            const int center = (rows.front() + rows.back()) / 2;
+            CHECK(center >= 30 && center <= 33);
+        }
+    }
+    gles.Shutdown();
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    std::printf("  [PASS] test_glyphvector_text_blit (single-line, paragraph and renderToTexture "
+                "glyph placement)\n");
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
     test_angle_and_guest_gl();
     test_fake_jvm_roundtrip();
+    test_utf8_utf16_codec();
     test_multi_gpu_extensions_and_decoders();
     test_keyboard_text_input();
+    test_glyphvector_text_blit();
     std::printf("test_gles_jni ALL PASSED\n");
     return 0;
 }

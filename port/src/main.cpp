@@ -13,6 +13,7 @@
 #include "updater.h"
 #include "vfs.h"
 #include "../assets/rr3_icon.h"
+#include "platform_mac.h"
 
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -62,6 +63,7 @@ void OnTerminate() {
     std::_Exit(99);
 }
 
+#ifndef __APPLE__
 LONG WINAPI OnVehException(EXCEPTION_POINTERS* ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION ||
@@ -75,6 +77,7 @@ LONG WINAPI OnVehException(EXCEPTION_POINTERS* ep) {
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
 
 void WriteU32BE(std::vector<uint8_t>& out, uint32_t v) {
     out.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
@@ -131,6 +134,7 @@ bool SaveRgbaPng(const std::filesystem::path& path, const uint8_t* rgba, int w, 
 }
 
 void EnableDpiAwareness() {
+#ifndef __APPLE__
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     if (user32) {
         using Fn = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
@@ -140,6 +144,7 @@ void EnableDpiAwareness() {
         }
     }
     SetProcessDPIAware();
+#endif
 }
 
 SDL_Keycode ParseKeyOrDefault(const std::string& name, SDL_Keycode fallback) {
@@ -174,7 +179,9 @@ int main(int argc, char** argv) {
     setvbuf(stderr, nullptr, _IONBF, 0);
     _set_invalid_parameter_handler(OnInvalidCrtParam);
     std::set_terminate(OnTerminate);
+#ifndef __APPLE__
     AddVectoredExceptionHandler(1, OnVehException);
+#endif
     EnableDpiAwareness();
 
     std::vector<std::pair<int, std::string>> dump_frames;
@@ -386,6 +393,8 @@ int main(int argc, char** argv) {
 
     // If launched with Verbose Logs enabled (no redirected stdout pipe/file),
     // allocate a live console window so the user can watch engine/JNI/GLES logs in real time.
+    // On macOS the process is already attached to a terminal, so nothing to do.
+#ifndef __APPLE__
     if (cfg.verbose_logs) {
         HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
         DWORD ftype = (h_out && h_out != INVALID_HANDLE_VALUE) ? GetFileType(h_out) : FILE_TYPE_UNKNOWN;
@@ -400,6 +409,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+#endif
 
     SDL_SetMainReady();
     // Enable Steam/HIDAPI drivers for DualShock 4, DualSense, Switch Pro, and XInput controllers!
@@ -513,6 +523,16 @@ int main(int argc, char** argv) {
     apply_window_mode(active_mode);
     SDL_RaiseWindow(win);
 
+#ifdef __APPLE__
+    // ANGLE renders into the CALayer backing the SDL window's content view.
+    void* native_view = Rr3GetRenderLayerForSDLWindow(win);
+    if (!native_view) {
+        std::fprintf(stderr, "[RR3] Could not obtain Cocoa render layer for the window\n");
+        SDL_DestroyWindow(win);
+        SDL_Quit();
+        return 1;
+    }
+#else
     SDL_SysWMinfo wm{};
     SDL_VERSION(&wm.version);
     if (!SDL_GetWindowWMInfo(win, &wm) || !wm.info.win.window) {
@@ -521,8 +541,10 @@ int main(int argc, char** argv) {
         SDL_Quit();
         return 1;
     }
+#endif
 
     // Apply embedded multi-resolution Real Racing 3 app icon to window titlebar, taskbar, and Alt+Tab.
+#ifndef __APPLE__
     {
         HINSTANCE hinst = GetModuleHandleW(nullptr);
         if (HICON h_big = static_cast<HICON>(LoadImageW(hinst, MAKEINTRESOURCEW(IDI_APP_ICON),
@@ -534,6 +556,7 @@ int main(int argc, char** argv) {
             SendMessageW(wm.info.win.window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(h_small));
         }
     }
+#endif
 
     int cur_w = 1280, cur_h = 720;
     SDL_GetWindowSizeInPixels(win, &cur_w, &cur_h);
@@ -600,7 +623,13 @@ int main(int argc, char** argv) {
 
     GlesBridge gles(cpu);
     gles.SetTargetGpuFormat(depot_profile.gpu_format);
-    if (!gles.Init(wm.info.win.window, cur_w, cur_h, cfg, fixed_render_h)) {
+    if (!gles.Init(
+#ifdef __APPLE__
+            static_cast<HWND>(native_view),
+#else
+            wm.info.win.window,
+#endif
+            cur_w, cur_h, cfg, fixed_render_h)) {
         std::fprintf(stderr, "[RR3] GlesBridge::Init failed\n");
         SDL_DestroyWindow(win);
         SDL_Quit();

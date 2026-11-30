@@ -2,7 +2,9 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#ifdef _MSC_VER
 #include <intrin.h>
+#endif
 
 #include <dynarmic/interface/A64/a64.h>
 #include <dynarmic/interface/A64/config.h>
@@ -128,20 +130,20 @@ struct GuestCallbacks final : Dynarmic::A64::UserCallbacks {
     }
     bool MemoryWriteExclusive32(Dynarmic::A64::VAddr vaddr, uint32_t value, uint32_t expected) override {
         CheckAddr(vaddr, "WriteExcl32");
-        auto* p = reinterpret_cast<volatile long*>(vaddr);
-        return _InterlockedCompareExchange(p, static_cast<long>(value), static_cast<long>(expected)) == static_cast<long>(expected);
+        auto* p = reinterpret_cast<volatile int32_t*>(vaddr);
+        return _InterlockedCompareExchange(p, static_cast<int32_t>(value), static_cast<int32_t>(expected)) == static_cast<int32_t>(expected);
     }
     bool MemoryWriteExclusive64(Dynarmic::A64::VAddr vaddr, uint64_t value, uint64_t expected) override {
         CheckAddr(vaddr, "WriteExcl64");
-        auto* p = reinterpret_cast<volatile long long*>(vaddr);
-        return _InterlockedCompareExchange64(p, static_cast<long long>(value), static_cast<long long>(expected)) == static_cast<long long>(expected);
+        auto* p = reinterpret_cast<volatile int64_t*>(vaddr);
+        return _InterlockedCompareExchange64(p, static_cast<int64_t>(value), static_cast<int64_t>(expected)) == static_cast<int64_t>(expected);
     }
     bool MemoryWriteExclusive128(Dynarmic::A64::VAddr vaddr, Dynarmic::A64::Vector value, Dynarmic::A64::Vector expected) override {
         CheckAddr(vaddr, "WriteExcl128");
-        long long comparand[2] = {static_cast<long long>(expected[0]), static_cast<long long>(expected[1])};
-        return _InterlockedCompareExchange128(reinterpret_cast<volatile long long*>(vaddr),
-                                              static_cast<long long>(value[1]),
-                                              static_cast<long long>(value[0]),
+        int64_t comparand[2] = {static_cast<int64_t>(expected[0]), static_cast<int64_t>(expected[1])};
+        return _InterlockedCompareExchange128(reinterpret_cast<volatile int64_t*>(vaddr),
+                                              static_cast<int64_t>(value[1]),
+                                              static_cast<int64_t>(value[0]),
                                               comparand) != 0;
     }
 

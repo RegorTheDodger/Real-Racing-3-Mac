@@ -32,6 +32,28 @@ From the launcher you can tweak:
 - Save import and export (`character.2.dat` backups)
 - Built-in update notifications and one-click or automatic updates from GitHub Releases
 
+## macOS (Apple Silicon) — v1.0
+
+This repository is the **Apple Silicon macOS build** of the PC port, published as **[v1.0](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases/tag/v1.0)** with a ready-to-run `.dmg`.
+
+**Credits:** the original Windows PC port — the ELF loader, the Dynarmic-based guest runtime, the JNI/GLES/bionic shims and every Windows layer this build sits on — is by **[PythonnXD](https://github.com/PythonnXD/Real-Racing-3-PC-Port)**. Nothing here would exist without it, and the Windows build is untouched by this port. Real Racing 3 itself is © Electronic Arts / Firemonkeys Studios; no game files and no APK are included or redistributed.
+
+Same guest runtime, same `src/` — only the Windows layers are swapped: ANGLE/Metal instead of ANGLE/Direct3D 11, CoreText instead of DirectWrite, libcurl instead of WinHTTP, CoreAudio via SDL2, an AppKit launcher, and the Win32 API behind a POSIX shim. Dynarmic runs the game's ARM64 code through its **native AArch64 host backend**, so the engine runs at full speed (~118 FPS at 1820x1024 on an A18 Pro).
+
+Install the DMG, drag **Real Racing 3** to *Applications*, launch it, and point the launcher at your own APK and `com.ea.games.r3_row` folder on first run.
+
+Build from source:
+
+```bash
+cd port
+./fetch_deps_mac.sh   # third-party sources
+./mac/build_angle.sh  # ANGLE with the Metal backend
+./build_mac.sh        # six binaries in build-mac/
+./mac/make_app.sh     # optional: bundle them into Real Racing 3.app
+```
+
+You still need your own APK and `com.ea.games.r3_row` data folder — and the pack must be *fully downloaded*. Verify them first with `cd port && ./check_rr3_data.sh <apk> <data.zip or com.ea.games.r3_row folder>`. Full details, sources, requirements, test status and known differences: [port/README_MAC.md](port/README_MAC.md).
+
 ## Installing
 
 > [!CAUTION]

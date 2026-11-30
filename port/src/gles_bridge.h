@@ -11,10 +11,15 @@
 #include <unordered_set>
 #include <vector>
 
+#ifdef __APPLE__
+// Compat layer: HWND/HDC are opaque void* (the native handle is a Cocoa NSView).
+#include <windows.h>
+#else
 struct HWND__;
 typedef HWND__* HWND;
 struct HDC__;
 typedef HDC__* HDC;
+#endif
 
 class GlesBridge {
 public:

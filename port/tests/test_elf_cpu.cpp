@@ -95,11 +95,20 @@ void TestSvcThunkAndReentrancy() {
                 static_cast<unsigned long long>(result));
 }
 
-void TestElfLoadRealLibs() {
+bool TestElfLoadRealLibs() {
     CpuRuntime cpu;
     ElfLoader loader(cpu);
 
-    const std::filesystem::path bin_dir = R"(d:\Real Racing 3\port\work_bins\lib\arm64-v8a)";
+    // Windows install layout by default; other hosts can point RR3_TEST_GAME_DIR
+    // at their extracted data, and the test skips when it is absent.
+    const char* env = std::getenv("RR3_TEST_GAME_DIR");
+    const std::filesystem::path root = env ? std::filesystem::path(env)
+                                          : std::filesystem::path(R"(d:\Real Racing 3)");
+    const std::filesystem::path bin_dir = root / "port" / "work_bins" / "lib" / "arm64-v8a";
+    if (!std::filesystem::exists(bin_dir / "libRealRacing3.so")) {
+        std::printf("  [SKIP] test_elf_load_real_libs (needs Real Racing 3 libs; set RR3_TEST_GAME_DIR)\n");
+        return false;
+    }
     LoadedModule* libcpp = loader.LoadModule(bin_dir / "libc++_shared.so");
     LoadedModule* fmod = loader.LoadModule(bin_dir / "libfmodex.so");
     LoadedModule* rr3 = loader.LoadModule(bin_dir / "libRealRacing3.so");
@@ -126,13 +135,15 @@ void TestElfLoadRealLibs() {
 
     std::printf("  [PASS] test_elf_load_real_libs (rr3_sha256=%s, init_array=%zu, remaining_external=%zu)\n",
                 rr3->sha256_hex.c_str(), rr3->init_array.size(), unresolved.size());
+    return true;
 }
 } // namespace
 
 int main() {
     TestTpidrCanaryAndCall();
     TestSvcThunkAndReentrancy();
-    TestElfLoadRealLibs();
-    std::printf("test_elf_cpu ALL PASSED\n");
+    const bool real_libs = TestElfLoadRealLibs();
+    std::printf("test_elf_cpu ALL PASSED%s\n",
+                real_libs ? "" : " (1 skipped - see [SKIP] above)");
     return 0;
 }

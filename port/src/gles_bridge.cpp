@@ -551,15 +551,33 @@ bool GlesBridge::Init(HWND hwnd, int width, int height, const PcConfig& cfg, int
         render_h_ = std::max(2, static_cast<int>(std::lround(window_h_ * scale)) & ~1);
     }
 
+#ifdef __APPLE__
+    // ANGLE on macOS renders through Metal into a Cocoa NSView; there is no GDI
+    // device context equivalent, so the native window handle *is* the view.
+    void* native_view = hwnd_;
+#else
     hdc_ = GetDC(hwnd_);
     if (!hdc_) {
         std::fprintf(stderr, "[GLES] GetDC failed\n");
         return false;
     }
+#endif
 
     EGLDisplay dpy = EGL_NO_DISPLAY;
     auto get_platform_dpy = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(
         eglGetProcAddress("eglGetPlatformDisplayEXT"));
+#ifdef __APPLE__
+    if (get_platform_dpy) {
+        const EGLint dpy_attribs[] = {
+            EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_METAL_ANGLE,
+            EGL_NONE
+        };
+        dpy = get_platform_dpy(EGL_PLATFORM_ANGLE_ANGLE, nullptr, dpy_attribs);
+    }
+    if (dpy == EGL_NO_DISPLAY) {
+        dpy = eglGetDisplay(static_cast<EGLNativeDisplayType>(0));
+    }
+#else
     if (get_platform_dpy) {
         const EGLint dpy_attribs[] = {
             EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
@@ -572,6 +590,7 @@ bool GlesBridge::Init(HWND hwnd, int width, int height, const PcConfig& cfg, int
     if (dpy == EGL_NO_DISPLAY) {
         dpy = eglGetDisplay(hdc_);
     }
+#endif
     if (dpy == EGL_NO_DISPLAY) {
         std::fprintf(stderr, "[GLES] eglGetDisplay failed (err=0x%x)\n", eglGetError());
         return false;
@@ -617,7 +636,12 @@ bool GlesBridge::Init(HWND hwnd, int width, int height, const PcConfig& cfg, int
     }
 
     const EGLint surf_attribs[] = { EGL_NONE };
+#ifdef __APPLE__
+    EGLSurface surf = eglCreateWindowSurface(dpy, egl_cfg,
+                                             static_cast<EGLNativeWindowType>(native_view), surf_attribs);
+#else
     EGLSurface surf = eglCreateWindowSurface(dpy, egl_cfg, hwnd_, surf_attribs);
+#endif
     if (surf == EGL_NO_SURFACE) {
         std::fprintf(stderr, "[GLES] eglCreateWindowSurface failed (err=0x%x)\n", eglGetError());
         return false;
@@ -739,10 +763,12 @@ void GlesBridge::Shutdown() {
         surface_ = nullptr;
         context_ = nullptr;
     }
+#ifndef __APPLE__
     if (hdc_ && hwnd_) {
         ReleaseDC(hwnd_, hdc_);
         hdc_ = nullptr;
     }
+#endif
 }
 
 void GlesBridge::DestroyScaleFbo() {
@@ -854,7 +880,9 @@ void GlesBridge::GetPresentRect(int& out_x, int& out_y, int& out_w, int& out_h) 
 void GlesBridge::BlitScaleFboToBackbuffer() {
     if (!scale_fbo_ || !blit_prog_) return;
 
-    // Keep backbuffer dimensions synced to live Win32 client area on resize/fullscreen switches.
+    // Keep backbuffer dimensions synced to live client area on resize/fullscreen switches.
+    // On macOS the size is pushed in by Resize() from SDL, so no query is needed here.
+#ifndef __APPLE__
     RECT client_rc{};
     if (hwnd_ && GetClientRect(hwnd_, &client_rc)) {
         int cw = client_rc.right - client_rc.left;
@@ -864,6 +892,7 @@ void GlesBridge::BlitScaleFboToBackbuffer() {
             window_h_ = ch;
         }
     }
+#endif
 
     // Save state touched by fullscreen blit (including OES VAO and Vertex Attrib 0!)
     static auto fn_bind_vao = reinterpret_cast<PFNGLBINDVERTEXARRAYOESPROC>(eglGetProcAddress("glBindVertexArrayOES"));
@@ -1565,7 +1594,11 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
             return;
         }
         if (name == GL_VERSION) {
+#ifdef __APPLE__
+            static const char* kEs2Ver = "OpenGL ES 2.0 (ANGLE Metal)";
+#else
             static const char* kEs2Ver = "OpenGL ES 2.0 (ANGLE D3D11)";
+#endif
             c.SetX(0, reinterpret_cast<uint64_t>(kEs2Ver));
             return;
         }
@@ -1635,10 +1668,11 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
     fn("glStencilOp", [](CpuContext& c) { glStencilOp(c.GetW(0), c.GetW(1), c.GetW(2)); });
     fn("glStencilOpSeparate", [](CpuContext& c) { glStencilOpSeparate(c.GetW(0), c.GetW(1), c.GetW(2), c.GetW(3)); });
     fn("glTexImage2D", [](CpuContext& c) {
+        const uint64_t pixels_addr = c.ReadStackU64(0);
+        void* pixels = pixels_addr ? const_cast<void*>(CPtr<void>(pixels_addr)) : nullptr;
         glTexImage2D(c.GetW(0), static_cast<GLint>(c.GetW(1)), static_cast<GLint>(c.GetW(2)),
                      static_cast<GLsizei>(c.GetW(3)), static_cast<GLsizei>(c.GetW(4)),
-                     static_cast<GLint>(c.GetW(5)), c.GetW(6), c.GetW(7),
-                     CPtr<void>(c.ReadStackU64(0)));
+                     static_cast<GLint>(c.GetW(5)), c.GetW(6), c.GetW(7), pixels);
     });
     fn("glTexParameterf", [this](CpuContext& c) {
         GLenum target = c.GetW(0), pname = c.GetW(1);
@@ -1660,10 +1694,12 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
     });
     fn("glTexParameteriv", [](CpuContext& c) { glTexParameteriv(c.GetW(0), c.GetW(1), CPtr<GLint>(c.GetX(2))); });
     fn("glTexSubImage2D", [](CpuContext& c) {
+        const uint64_t pixels_addr = c.ReadStackU64(0);
+        void* pixels = pixels_addr ? const_cast<void*>(CPtr<void>(pixels_addr)) : nullptr;
         glTexSubImage2D(c.GetW(0), static_cast<GLint>(c.GetW(1)),
                         static_cast<GLint>(c.GetW(2)), static_cast<GLint>(c.GetW(3)),
                         static_cast<GLsizei>(c.GetW(4)), static_cast<GLsizei>(c.GetW(5)),
-                        c.GetW(6), c.GetW(7), CPtr<void>(c.ReadStackU64(0)));
+                        c.GetW(6), c.GetW(7), pixels);
     });
 
     // ---- Uniforms ----

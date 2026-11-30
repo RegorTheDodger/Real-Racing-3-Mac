@@ -762,6 +762,16 @@ bool LaunchUpdateApplyHelper(const std::filesystem::path& staging_dir,
                              const std::filesystem::path& zip_path,
                              const std::filesystem::path& install_dir,
                              std::string& out_error) {
+#ifdef __APPLE__
+    // The Windows updater swaps rr3_pc.exe through a spawned cmd.exe helper.
+    // On macOS the port is built from source (or shipped as a folder), so there
+    // is no in-place executable to replace.
+    (void)staging_dir;
+    (void)zip_path;
+    (void)install_dir;
+    out_error = "In-place updates are Windows-only; rebuild from source on macOS.";
+    return false;
+#else
     const auto script_path = install_dir / "_apply_update.cmd";
     const DWORD pid = GetCurrentProcessId();
 
@@ -823,6 +833,7 @@ bool LaunchUpdateApplyHelper(const std::filesystem::path& staging_dir,
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
+#endif
 }
 
 void CleanupLeftoverUpdateFiles(const std::filesystem::path& install_dir) {

@@ -2344,9 +2344,9 @@ void BionicRuntime::RegisterAll() {
     fn("pthread_rwlock_unlock", [](CpuContext& c) { GetMutex(c.GetX(0)).mtx.unlock(); c.SetW(0, 0); });
 
     fn("pthread_once", [this](CpuContext& c) {
-        auto* ctrl = reinterpret_cast<volatile long*>(c.GetX(0));
+        auto* ctrl = reinterpret_cast<volatile int32_t*>(c.GetX(0));
         uint64_t init_fn = c.GetX(1);
-        long prev = _InterlockedCompareExchange(ctrl, 1, 0);
+        int32_t prev = _InterlockedCompareExchange(ctrl, 1, 0);
         if (prev == 0) {
             cpu_.CallGuest(init_fn);
             _InterlockedExchange(ctrl, 2);

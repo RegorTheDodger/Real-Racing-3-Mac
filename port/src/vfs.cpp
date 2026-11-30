@@ -1,5 +1,10 @@
 #include "vfs.h"
 
+#ifdef __APPLE__
+// vfs.cpp uses the MSVC _wcsnicmp spelling; the compat layer provides it.
+#include <windows.h>
+#endif
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>

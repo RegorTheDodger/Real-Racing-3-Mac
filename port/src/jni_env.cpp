@@ -47,6 +47,7 @@ std::string NormalizeClassName(const char* raw) {
     return s;
 }
 
+#ifdef _WIN32
 std::vector<uint16_t> Utf8ToUtf16(const std::string& utf8) {
     std::vector<uint16_t> out;
     if (utf8.empty()) return out;
@@ -69,6 +70,104 @@ std::string Utf16ToUtf8(const uint16_t* data, size_t len) {
     return out;
 }
 
+#else // !_WIN32
+
+// Windows' wchar_t is 16 bits, so the original code could alias a jstring's
+// UTF-16 buffer as wchar_t. On macOS/Linux wchar_t is 32 bits: aliasing the
+// buffer makes MultiByteToWideChar write twice the buffer's size. Convert the
+// UTF-8 <-> UTF-16 pair directly instead.
+std::vector<uint16_t> Utf8ToUtf16(const std::string& utf8) {
+    std::vector<uint16_t> out;
+    out.reserve(utf8.size());
+    for (size_t i = 0; i < utf8.size();) {
+        const auto b = static_cast<unsigned char>(utf8[i]);
+        uint32_t cp = 0xFFFD;
+        size_t extra = 0;
+        if (b < 0x80) {
+            cp = b;
+        } else if ((b & 0xE0) == 0xC0) {
+            cp = b & 0x1Fu;
+            extra = 1;
+        } else if ((b & 0xF0) == 0xE0) {
+            cp = b & 0x0Fu;
+            extra = 2;
+        } else if ((b & 0xF8) == 0xF0) {
+            cp = b & 0x07u;
+            extra = 3;
+        } else {
+            out.push_back(static_cast<uint16_t>(cp));
+            ++i;
+            continue;
+        }
+        size_t consumed = 1;
+        bool well_formed = i + extra < utf8.size();
+        for (size_t k = 1; well_formed && k <= extra; ++k) {
+            const auto c = static_cast<unsigned char>(utf8[i + k]);
+            if ((c & 0xC0) != 0x80) {
+                well_formed = false;
+                break;
+            }
+            cp = (cp << 6) | (c & 0x3Fu);
+        }
+        if (well_formed) {
+            consumed = extra + 1;
+            // Overlong (below the minimum for its length), surrogate or past
+            // U+10FFFF: one replacement for the whole sequence.
+            static const uint32_t kMinCodePoint[4] = {0, 0x80, 0x800, 0x10000};
+            if (cp < kMinCodePoint[extra] || cp > 0x10FFFF ||
+                (cp >= 0xD800 && cp <= 0xDFFF)) {
+                cp = 0xFFFD;
+            }
+        } else {
+            // Stray byte: replace it and resynchronise at the next byte.
+            cp = 0xFFFD;
+        }
+        i += consumed;
+        if (cp < 0x10000) {
+            out.push_back(static_cast<uint16_t>(cp));
+        } else {
+            cp -= 0x10000;
+            out.push_back(static_cast<uint16_t>(0xD800 + (cp >> 10)));
+            out.push_back(static_cast<uint16_t>(0xDC00 + (cp & 0x3FF)));
+        }
+    }
+    return out;
+}
+
+std::string Utf16ToUtf8(const uint16_t* data, size_t len) {
+    std::string out;
+    if (!data || len == 0) return out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i) {
+        uint32_t cp = data[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len && data[i + 1] >= 0xDC00 &&
+            data[i + 1] <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (data[i + 1] - 0xDC00);
+            ++i;
+        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+#endif // _WIN32
+
 size_t ElemSizeForArrayKind(JniObject::Kind k) {
     switch (k) {
         case JniObject::Kind::BoolArray:
@@ -84,6 +183,14 @@ size_t ElemSizeForArrayKind(JniObject::Kind k) {
 }
 
 } // namespace
+
+std::vector<uint16_t> JniUtf8ToUtf16(const std::string& utf8) {
+    return Utf8ToUtf16(utf8);
+}
+
+std::string JniUtf16ToUtf8(const uint16_t* data, size_t len) {
+    return Utf16ToUtf8(data, len);
+}
 
 FakeJvm::FakeJvm(CpuRuntime& cpu) : cpu_(cpu) {
     // Allocate guest-readable JNI tables via VirtualAlloc so pointers remain fixed for process lifetime.

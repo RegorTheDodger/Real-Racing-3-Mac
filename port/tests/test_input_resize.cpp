@@ -5,6 +5,7 @@
 #include "gles_bridge.h"
 #include "input_pc.h"
 #include "jni_env.h"
+#include "platform_mac.h"
 #include "updater.h"
 #include "vfs.h"
 
@@ -271,9 +272,15 @@ void TestDynamicResizeAndSupersamplingFbo() {
     SDL_Window* win = SDL_CreateWindow("RR3 Resize Test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                        1280, 720, SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
     CHECK(win != nullptr);
+#ifdef __APPLE__
+    void* native_window = Rr3GetRenderLayerForSDLWindow(win);
+    CHECK(native_window != nullptr);
+#else
     SDL_SysWMinfo wm{};
     SDL_VERSION(&wm.version);
     CHECK(SDL_GetWindowWMInfo(win, &wm));
+    void* native_window = wm.info.win.window;
+#endif
 
     CpuRuntime cpu;
     GlesBridge gles(cpu);
@@ -284,7 +291,7 @@ void TestDynamicResizeAndSupersamplingFbo() {
     cfg.anisotropy = 16;
     cfg.vsync = false;
 
-    CHECK(gles.Init(wm.info.win.window, 1280, 720, cfg));
+    CHECK(gles.Init(static_cast<HWND>(native_window), 1280, 720, cfg));
     CHECK(gles.RenderWidth() == 1920 && gles.RenderHeight() == 1080);
 
     // Minimized 0x0 resize must be safely ignored
@@ -306,7 +313,7 @@ void TestDynamicResizeAndSupersamplingFbo() {
     // Fixed-height dynamic-aspect render FBO mode: keeps UI scale fixed (900p) while eliminating
     // black bars on ANY landscape window shape (1312x738, 1600x829 maximized, 1200x800, 1600x900)
     cfg.render_scale = 1.0f;
-    CHECK(gles.Init(wm.info.win.window, 1312, 738, cfg, 900));
+    CHECK(gles.Init(static_cast<HWND>(native_window), 1312, 738, cfg, 900));
     CHECK(gles.IsFixedHeightDynamicAspect());
     CHECK(gles.RenderWidth() == 1600 && gles.RenderHeight() == 900);
     int vx = 0, vy = 0, vw = 0, vh = 0;
@@ -400,6 +407,8 @@ void TestWindowAutoFitAndModes() {
     SDL_SetWindowSize(w, real_g.w, real_g.h);
     SDL_SetWindowPosition(w, real_g.x, real_g.y);
     SDL_ShowWindow(w);
+    long outer_w = 0, outer_h = 0;
+#ifndef __APPLE__
     SDL_SysWMinfo wm{};
     SDL_VERSION(&wm.version);
     CHECK(SDL_GetWindowWMInfo(w, &wm) && wm.info.win.window != nullptr);
@@ -408,6 +417,9 @@ void TestWindowAutoFitAndModes() {
     // Allow DWM invisible shadow tolerance, never overflowing usable screen
     CHECK(outer.left >= usable_b.x - 10 && outer.top >= usable_b.y - 2);
     CHECK(outer.right <= usable_b.x + usable_b.w + 10 && outer.bottom <= usable_b.y + usable_b.h + 10);
+    outer_w = outer.right - outer.left;
+    outer_h = outer.bottom - outer.top;
+#endif
 
     // 6. Verify Borderless and Fullscreen transitions reach exact native display pixel dimensions
     SDL_SetWindowBordered(w, SDL_FALSE);
@@ -429,13 +441,24 @@ void TestWindowAutoFitAndModes() {
     SDL_PumpEvents();
     int fw = 0, fh = 0;
     SDL_GetWindowSizeInPixels(w, &fw, &fh);
+#ifdef __APPLE__
+    // macOS reports display bounds in points, but sizes a fullscreen window in
+    // native framebuffer pixels, so require full coverage plus the display's
+    // aspect ratio instead of exact point equality.
+    CHECK(fw >= full_b.w && fh >= full_b.h);
+    const long long aspect_l = static_cast<long long>(fw) * full_b.h;
+    const long long aspect_r = static_cast<long long>(fh) * full_b.w;
+    const long long aspect_d = aspect_l > aspect_r ? aspect_l - aspect_r : aspect_r - aspect_l;
+    CHECK(aspect_d <= static_cast<long long>(fw));
+#else
     CHECK(fw == full_b.w && fh == full_b.h);
+#endif
     SDL_SetWindowFullscreen(w, 0);
     SDL_DestroyWindow(w);
 
     std::printf("  [PASS] test_window_autofit_and_modes (1600x900 clamp=%dx%d auto=%dx%d, host outer=%ldx%ld within usable=%dx%d, borderless=%dx%d, fullscreen=%dx%d)\n",
                 clamped.w, clamped.h, autog.w, autog.h,
-                outer.right - outer.left, outer.bottom - outer.top, usable_b.w, usable_b.h,
+                outer_w, outer_h, usable_b.w, usable_b.h,
                 bw, bh, fw, fh);
 }
 

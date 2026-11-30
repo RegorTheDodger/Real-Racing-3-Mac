@@ -37,6 +37,37 @@ int NextPOT(int v) {
     return p;
 }
 
+// DirectWrite's glyph-run alpha bounds are baseline-relative in y (negative above the
+// baseline, positive below) and the alpha rows run top-down from rb.top. Copy them into a
+// destination texture whose baseline sits at base_row; flip_y maps the result onto GL's
+// bottom-left texture origin. dst_texels is 4 for an RGBA target (white + max-merged
+// alpha, matching the GlyphVector textures) or 1 for a coverage-only target.
+void BlitGlyphAlpha(const RECT& rb, const std::vector<uint8_t>& alpha, int dst_w, int dst_h,
+                    int base_row, bool flip_y, int dst_texels, uint8_t* dst) {
+    const int rw = rb.right - rb.left;
+    const int rh = rb.bottom - rb.top;
+    for (int y = 0; y < rh; ++y) {
+        int row = base_row + rb.top + y;
+        if (flip_y) row = dst_h - 1 - row;
+        if (row < 0 || row >= dst_h) continue;
+        for (int x = 0; x < rw; ++x) {
+            const int col = rb.left + x;
+            if (col < 0 || col >= dst_w) continue;
+            const uint8_t a = alpha[static_cast<size_t>(y) * rw + x];
+            if (dst_texels == 4) {
+                if (!a) continue;
+                uint8_t* p = dst + (static_cast<size_t>(row) * dst_w + col) * 4;
+                p[0] = 255;
+                p[1] = 255;
+                p[2] = 255;
+                p[3] = std::max(p[3], a);
+            } else {
+                dst[static_cast<size_t>(row) * dst_w + col] = a;
+            }
+        }
+    }
+}
+
 // UTF-8 decode into Unicode codepoints (UTF-32)
 std::vector<uint32_t> DecodeUtf8(const std::string& s) {
     std::vector<uint32_t> out;
@@ -121,6 +152,18 @@ const std::vector<FallbackFaceEntry>& GetSystemFallbackFaces(bool bold, bool ita
             DWRITE_FONT_SIMULATIONS sims = DWRITE_FONT_SIMULATIONS_NONE;
             if (bold) sims = static_cast<DWRITE_FONT_SIMULATIONS>(sims | DWRITE_FONT_SIMULATIONS_BOLD);
             if (italic) sims = static_cast<DWRITE_FONT_SIMULATIONS>(sims | DWRITE_FONT_SIMULATIONS_OBLIQUE);
+#ifdef __APPLE__
+            // macOS system fonts: same role as Segoe UI + CJK/symbol fallbacks on Windows.
+            static const wchar_t* kFallbacks[] = {
+                L"/System/Library/Fonts/SFNS.ttf",
+                L"/System/Library/Fonts/Helvetica.ttc",
+                L"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+                L"/System/Library/Fonts/Supplemental/Arial.ttf",
+                L"/System/Library/Fonts/Apple Symbols.ttf",
+                L"/System/Library/Fonts/Hiragino Sans GB.ttc",
+                L"/System/Library/Fonts/PingFang.ttc",
+            };
+#else
             static const wchar_t* kFallbacks[] = {
                 L"C:\\Windows\\Fonts\\segoeui.ttf",
                 L"C:\\Windows\\Fonts\\arial.ttf",
@@ -129,6 +172,7 @@ const std::vector<FallbackFaceEntry>& GetSystemFallbackFaces(bool bold, bool ita
                 L"C:\\Windows\\Fonts\\msyh.ttc",
                 L"C:\\Windows\\Fonts\\meiryo.ttc",
             };
+#endif
             for (const wchar_t* fp : kFallbacks) {
                 if (!std::filesystem::exists(fp)) continue;
                 IDWriteFontFile* file = nullptr;
@@ -183,14 +227,23 @@ struct FontState {
         if (!factory) return false;
         std::filesystem::path p = path;
         if (!std::filesystem::exists(p)) {
+#ifdef __APPLE__
+            p = L"/System/Library/Fonts/Helvetica.ttc";
+            if (!std::filesystem::exists(p)) p = L"/System/Library/Fonts/Supplemental/Arial.ttf";
+#else
             p = L"C:\\Windows\\Fonts\\segoeui.ttf";
             if (!std::filesystem::exists(p)) p = L"C:\\Windows\\Fonts\\arial.ttf";
+#endif
         }
         IDWriteFontFile* file = nullptr;
         std::wstring wp = p.wstring();
         if (FAILED(factory->CreateFontFileReference(wp.c_str(), nullptr, &file)) || !file) {
+            if (std::getenv("RR3_TRACE_FONTS"))
+                std::fprintf(stderr, "[FONT] java load FAILED: %s\n", p.string().c_str());
             return false;
         }
+        if (std::getenv("RR3_TRACE_FONTS"))
+            std::fprintf(stderr, "[FONT] java load: %s\n", p.string().c_str());
         BOOL supported = FALSE;
         DWRITE_FONT_FILE_TYPE ftype = DWRITE_FONT_FILE_TYPE_UNKNOWN;
         DWRITE_FONT_FACE_TYPE face_type = DWRITE_FONT_FACE_TYPE_UNKNOWN;
@@ -459,7 +512,11 @@ struct FontState {
                 segs.push_back({rb, std::move(a)});
             }
         }
-        if (segs.empty()) return false;
+        if (segs.empty()) {
+            if (std::getenv("RR3_TRACE_FONTS"))
+                std::fprintf(stderr, "[FONT] rasterize produced no ink (glyphs=%zu, em=%.1f)\n", glyphs.size(), size * extra_scale);
+            return false;
+        }
         if (segs.size() == 1) {
             out_bounds = segs[0].rb;
             out_alpha = std::move(segs[0].alpha);
@@ -926,6 +983,13 @@ void FiremintRuntime::RegisterClasses() {
             auto host_path = vfs_.ResolveRead(android_path);
             bool ok = fs->LoadFromFile(host_path, a[1].AsBool(), a[2].AsBool(), a[3].AsFloat(), a[4].AsFloat());
             if (!ok) return JniVal::Bool(false);
+            if (std::getenv("RR3_TRACE_FONTS")) {
+                static int shown = 0;
+                if (shown++ < 40)
+                    std::fprintf(stderr, "[FONT] init size=%.2f ws=%.2f asc=%.1f desc=%.1f h=%.1f %s\n",
+                                 fs->size, fs->width_scale, fs->ascent, fs->descent, fs->height,
+                                 host_path.filename().string().c_str());
+            }
             j.SetInstanceField(self, "ascent", JniVal::Float(fs->ascent));
             j.SetInstanceField(self, "descent", JniVal::Float(fs->descent));
             j.SetInstanceField(self, "height", JniVal::Float(fs->height));
@@ -975,6 +1039,13 @@ void FiremintRuntime::RegisterClasses() {
             }
             int w = b.right - b.left;
             int h = b.bottom - b.top;
+            if (std::getenv("RR3_TRACE_FONTS")) {
+                static int shown = 0;
+                if (shown++ < 40)
+                    std::fprintf(stderr, "[FONT] bmp %ux%u adv=%.1f bounds=(%ld,%ld,%ld,%ld)\n",
+                                 (unsigned)cp, (unsigned)w, glyphs.empty() ? 0.0f : glyphs[0].advance,
+                                 (long)b.left, (long)b.top, (long)b.right, (long)b.bottom);
+            }
             j.SetInstanceField(self, "bmpLeft", JniVal::Int(b.left));
             j.SetInstanceField(self, "bmpTop", JniVal::Int(-b.top));
             j.SetInstanceField(self, "bmpWidth", JniVal::Int(w));
@@ -1199,25 +1270,9 @@ void FiremintRuntime::RegisterClasses() {
             std::vector<uint8_t> rgba(static_cast<size_t>(tw) * th * 4, 0);
             std::vector<ResolvedGlyph> glyphs;
 
-            auto blit_alpha = [&](const RECT& rb, const std::vector<uint8_t>& alpha) {
-                int rw = rb.right - rb.left;
-                int rh = rb.bottom - rb.top;
-                for (int y = 0; y < rh; ++y) {
-                    int dy = rb.top + y;
-                    if (dy < 0 || dy >= th) continue;
-                    for (int x = 0; x < rw; ++x) {
-                        int dx = rb.left + x;
-                        if (dx < 0 || dx >= tw) continue;
-                        uint8_t a = alpha[static_cast<size_t>(y) * rw + x];
-                        if (a) {
-                            size_t idx = (static_cast<size_t>(dy) * tw + dx) * 4;
-                            rgba[idx + 0] = 255;
-                            rgba[idx + 1] = 255;
-                            rgba[idx + 2] = 255;
-                            rgba[idx + 3] = std::max(rgba[idx + 3], a);
-                        }
-                    }
-                }
+            auto blit_alpha = [&](const RECT& rb, const std::vector<uint8_t>& alpha, float baseline_y) {
+                BlitGlyphAlpha(rb, alpha, tw, th, static_cast<int>(std::lround(baseline_y)), false, 4,
+                               rgba.data());
             };
 
             if (!gv->is_paragraph) {
@@ -1229,7 +1284,7 @@ void FiremintRuntime::RegisterClasses() {
                     RECT rb{};
                     std::vector<uint8_t> alpha;
                     if (gv->font->RasterizeRun(glyphs, ox, oy, rb, alpha)) {
-                        blit_alpha(rb, alpha);
+                        blit_alpha(rb, alpha, oy);
                     }
                 }
             } else {
@@ -1245,10 +1300,11 @@ void FiremintRuntime::RegisterClasses() {
                     RECT rb{};
                     std::vector<uint8_t> alpha;
                     if (gv->font->RasterizeRun(glyphs, ox, oy, rb, alpha)) {
-                        blit_alpha(rb, alpha);
+                        blit_alpha(rb, alpha, oy);
                     }
                 }
             }
+
 
             GLint prev_tex = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
@@ -1280,8 +1336,15 @@ void FiremintRuntime::RegisterClasses() {
             int w = std::max(1, a[1].AsInt());
             int h = std::max(1, a[2].AsInt());
             float f = a[3].AsFloat();
+            if (std::getenv("RR3_TRACE_FONTS")) {
+                static int shown = 0;
+                if (shown++ < 40)
+                    std::fprintf(stderr, "[FONT] tex %dx%d f=%.2f tight=(%ld,%ld,%ld,%ld) lines=%zu\n", w, h, f,
+                                 (long)gv->tight_bounds.left, (long)gv->tight_bounds.top,
+                                 (long)gv->tight_bounds.right, (long)gv->tight_bounds.bottom,
+                                 gv->lines.size());
+            }
             if (!(f > 0.0f)) f = 1.0f;
-            std::vector<uint8_t> lum(static_cast<size_t>(w) * h, 0);
 
             std::vector<ResolvedGlyph> glyphs;
             gv->font->MeasureLine(gv->lines[0], glyphs);
@@ -1291,24 +1354,33 @@ void FiremintRuntime::RegisterClasses() {
             float oy = (static_cast<float>(h) - bh * f) * 0.5f - static_cast<float>(gv->tight_bounds.top) * f;
             RECT rb{};
             std::vector<uint8_t> alpha;
-            if (gv->font->RasterizeRun(glyphs, ox, oy, rb, alpha, f)) {
-                int rw = rb.right - rb.left;
-                int rh = rb.bottom - rb.top;
-                for (int y = 0; y < rh; ++y) {
-                    int dy = h - 1 - (rb.top + y); // flip Y per GlyphVector.java:375
-                    if (dy < 0 || dy >= h) continue;
-                    for (int x = 0; x < rw; ++x) {
-                        int dx = rb.left + x;
-                        if (dx < 0 || dx >= w) continue;
-                        lum[static_cast<size_t>(dy) * w + dx] = alpha[static_cast<size_t>(y) * rw + x];
-                    }
-                }
-            }
+            const bool have_ink = gv->font->RasterizeRun(glyphs, ox, oy, rb, alpha, f);
+            const int base_row = static_cast<int>(std::lround(oy));
+
             GLint prev_tex = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
             glBindTexture(GL_TEXTURE_2D, tex);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_LUMINANCE, GL_UNSIGNED_BYTE, lum.data());
+            // createTexture allocates GL_RGBA (white + coverage in alpha), and the engine's
+            // text shader reads that alpha, so upload the same layout here. A texture the
+            // engine allocated itself may be single-channel: GL_RGBA into a GL_LUMINANCE
+            // level is an INVALID_OPERATION that writes nothing, so fall back to coverage.
+            auto upload = [&](GLenum format, const uint8_t* pixels) {
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, pixels);
+            };
+            std::vector<uint8_t> texels(static_cast<size_t>(w) * h * 4, 0);
+            std::vector<uint8_t> lum;
+            if (have_ink) {
+                BlitGlyphAlpha(rb, alpha, w, h, base_row, true, 4, texels.data());
+                lum.resize(static_cast<size_t>(w) * h, 0);
+                BlitGlyphAlpha(rb, alpha, w, h, base_row, true, 1, lum.data());
+            }
+            // Drop any stale error so the probe below only sees this upload; bounded so a
+            // driver that keeps reporting cannot spin here.
+            for (int i = 0; i < 8 && glGetError() != GL_NO_ERROR; ++i) {
+            }
+            upload(GL_RGBA, texels.data());
+            if (glGetError() != GL_NO_ERROR) upload(GL_LUMINANCE, lum.empty() ? texels.data() : lum.data());
             glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
             return JniVal::Bool(true);
         };

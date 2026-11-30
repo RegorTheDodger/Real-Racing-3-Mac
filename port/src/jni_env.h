@@ -13,6 +13,11 @@
 
 class FakeJvm;
 
+// UTF-8 <-> UTF-16 (UTF-16 code units, not wchar_t: wchar_t is 16-bit only on
+// Windows, 32-bit on macOS/Linux). Exposed so the codec can be unit tested.
+std::vector<uint16_t> JniUtf8ToUtf16(const std::string& utf8);
+std::string JniUtf16ToUtf8(const uint16_t* data, size_t len);
+
 struct JniVal {
     uint64_t u64 = 0;
     double f64 = 0.0;

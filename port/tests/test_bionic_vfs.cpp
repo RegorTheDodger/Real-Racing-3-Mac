@@ -25,6 +25,20 @@
 
 namespace {
 
+// The suite was written against a Windows install layout. Keep that default but
+// let other hosts point at the extracted game data, and skip cleanly when the
+// proprietary files are absent.
+std::filesystem::path GameRootDir() {
+    if (const char* env = std::getenv("RR3_TEST_GAME_DIR")) return std::filesystem::path(env);
+    return std::filesystem::path(R"(d:\Real Racing 3)");
+}
+std::filesystem::path GameFilesDir() { return GameRootDir() / "com.ea.games.r3_row" / "files"; }
+std::filesystem::path GameLibDir() { return GameRootDir() / "port" / "work_bins" / "lib" / "arm64-v8a"; }
+bool HaveGameData() { return std::filesystem::exists(GameFilesDir()); }
+void SkipNeedsGameData(const char* name) {
+    std::printf("  [SKIP] %s (needs Real Racing 3 data; set RR3_TEST_GAME_DIR)\n", name);
+}
+
 uint64_t AllocCode(const std::vector<uint32_t>& insns) {
     void* mem = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     CHECK(mem != nullptr);
@@ -37,7 +51,7 @@ void TestVfsReadOnlyIsolation() {
     std::filesystem::remove_all(tmp_ud);
 
     LayeredVfs vfs;
-    const std::filesystem::path ro = R"(d:\Real Racing 3\com.ea.games.r3_row\files)";
+    const std::filesystem::path ro = GameFilesDir();
     vfs.Initialize(ro, tmp_ud);
 
     // Reading existing asset resolves to read-only .depot or apk/res
@@ -72,7 +86,7 @@ void TestAapcs64FormattingAndStat() {
     auto tmp_ud = std::filesystem::temp_directory_path() / "rr3_test_fmt_ud";
     std::filesystem::remove_all(tmp_ud);
     LayeredVfs vfs;
-    vfs.Initialize(R"(d:\Real Racing 3\com.ea.games.r3_row\files)", tmp_ud);
+    vfs.Initialize(GameFilesDir(), tmp_ud);
 
     CpuRuntime cpu;
     ElfLoader loader(cpu);
@@ -114,7 +128,7 @@ void TestPthreadAndEmutls() {
     auto tmp_ud = std::filesystem::temp_directory_path() / "rr3_test_pth_ud";
     std::filesystem::remove_all(tmp_ud);
     LayeredVfs vfs;
-    vfs.Initialize(R"(d:\Real Racing 3\com.ea.games.r3_row\files)", tmp_ud);
+    vfs.Initialize(GameFilesDir(), tmp_ud);
 
     CpuRuntime cpu;
     ElfLoader loader(cpu);
@@ -156,7 +170,7 @@ void TestRr3InitArrays() {
     auto tmp_ud = std::filesystem::temp_directory_path() / "rr3_test_init_ud";
     std::filesystem::remove_all(tmp_ud);
     LayeredVfs vfs;
-    vfs.Initialize(R"(d:\Real Racing 3\com.ea.games.r3_row\files)", tmp_ud);
+    vfs.Initialize(GameFilesDir(), tmp_ud);
 
     CpuRuntime cpu;
     ElfLoader loader(cpu);
@@ -179,7 +193,7 @@ void TestRr3InitArrays() {
         ctx.SetX(0, h);
     });
 
-    const std::filesystem::path bin_dir = R"(d:\Real Racing 3\port\work_bins\lib\arm64-v8a)";
+    const std::filesystem::path bin_dir = GameLibDir();
     LoadedModule* m1 = loader.LoadModule(bin_dir / "libc++_shared.so");
     LoadedModule* m2 = loader.LoadModule(bin_dir / "libfmodex.so");
     LoadedModule* m3 = loader.LoadModule(bin_dir / "libRealRacing3.so");
@@ -228,7 +242,8 @@ void TestAarch64StringMemStubsAndMergedDir() {
     CHECK(!std::filesystem::exists(tmp_ud / ".depot/NonExistentDir"));
     // Ensure /storage/rr3_cache maps into userdata/cache/ and '..' traversal writes are blocked
     auto cache_p = vfs.ResolveWrite("/storage/rr3_cache/test.tmp");
-    CHECK(!cache_p.empty() && cache_p.wstring().find(L"\\cache\\test.tmp") != std::wstring::npos);
+    CHECK(!cache_p.empty());
+    CHECK(cache_p.filename() == "test.tmp" && cache_p.parent_path().filename() == "cache");
     CHECK(vfs.ResolveWrite("/storage/rr3/../../escape.txt").empty());
     CHECK(vfs.ResolveWrite(R"(d:\Real Racing 3\RR3 14.0.1.apk)").empty());
 
@@ -443,13 +458,22 @@ void TestOnlineWinsockLoopbackAndOfflineBlock() {
 } // namespace
 
 int main() {
-    TestVfsReadOnlyIsolation();
-    TestAapcs64FormattingAndStat();
-    TestPthreadAndEmutls();
+    const bool have_data = HaveGameData();
+    if (have_data) {
+        TestVfsReadOnlyIsolation();
+        TestAapcs64FormattingAndStat();
+        TestPthreadAndEmutls();
+        TestRr3InitArrays();
+    } else {
+        SkipNeedsGameData("test_vfs_readonly_isolation");
+        SkipNeedsGameData("test_aapcs64_formatting_and_stat");
+        SkipNeedsGameData("test_pthread_and_emutls");
+        SkipNeedsGameData("test_rr3_init_arrays");
+    }
     TestAarch64StringMemStubsAndMergedDir();
     TestVfsGuiTierFallbackAndMkdir();
     TestOnlineWinsockLoopbackAndOfflineBlock();
-    TestRr3InitArrays();
-    std::printf("test_bionic_vfs ALL PASSED\n");
+    std::printf("test_bionic_vfs ALL PASSED%s\n",
+                have_data ? "" : " (4 skipped - see [SKIP] above)");
     return 0;
 }
