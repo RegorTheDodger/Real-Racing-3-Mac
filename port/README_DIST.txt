@@ -1,53 +1,59 @@
-Real Racing 3 PC Port (Windows x64), v14.0.1
-============================================
+Real Racing 3 — Apple Silicon macOS port, v1.0
+==============================================
 
-ANDROID FILES REQUIRED
-----------------------
-This download includes only the Windows PC runtime and launcher. No EA or
-Firemonkeys game files are bundled. You need two items from Android:
+GAME FILES REQUIRED
+-------------------
+This download contains only the macOS runtime and launcher. No EA or Firemonkeys
+game files are bundled. You need two items from Android, from the SAME game build:
 
-1. Real Racing 3 APK
-   Contains the compiled ARM64 game engine (libRealRacing3.so, libc++_shared.so,
-   libfmodex.so). Without these libraries there is no game code to run.
-2. Android game data folder (com.ea.games.r3_row or its files\ subfolder)
-   Contains tracks, cars, audio, shaders, and UI assets inside .depot.
+1. Real Racing 3 APK — version 14.0.1, arm64-v8a, international build
+   (105,189,283 bytes). An .apkm or .xapk split bundle will not work.
+   The APK holds the compiled engine: libRealRacing3.so, libc++_shared.so and
+   libfmodex.so. Without those there is no game code to run.
 
-All PC port fixes, graphics presets, and text changes run in memory at runtime.
-Your original Android files are never modified.
+2. Android game data folder — com.ea.games.r3_row, the one containing files/.depot
+   It holds tracks, cars, audio, shaders and UI assets. It must be completely
+   downloaded and extracted; a truncated zip produces a half-empty .depot and the
+   game waits on "Downloading assets" forever.
+
+Verify both before you start:
+
+    ./check_rr3_data.sh <your.apk> <your data .zip or com.ea.games.r3_row folder>
 
 QUICK START
 -----------
-1. Extract this zip into any writable folder (for example C:\Games\RealRacing3PC\).
-2. Open rr3_pc.exe and go to "Files & saves".
-3. Select your Real Racing 3 APK and click "Extract".
-4. Select your com.ea.games.r3_row (or files\) folder.
-5. Optional: Click "Import save" to bring in your Android character.2.dat or
-   a .zip save backup.
-6. Adjust Display, Graphics, or Controls if needed, then click "Play".
-   (Tip: run rr3_pc.exe --play to skip the launcher straight into the game.)
+1. Drag "Real Racing 3" from the disk image into Applications.
+2. Launch it. The launcher asks for your APK and your com.ea.games.r3_row folder.
+3. Press Extract for the APK once, pick the data folder, wait for
+   "Ready to launch".
+4. Optional: Import save to bring in an Android character.2.dat or .zip backup.
+5. Adjust Display, Graphics or Controls if you like, then press LAUNCH.
+
+Settings, extracted libraries and saves live in
+~/Library/Application Support/Real Racing 3 — nothing is written inside the app.
 
 CONTROLS
 --------
 Keyboard:
-  W / Up Arrow       Throttle (manual acceleration)
-  S / Space          Brake
-  A / D / Left/Right Steer
-  C                  Camera
-  V                  Look back
-  Escape             Pause / Back
-  F10                Cycle Windowed / Borderless / Fullscreen
-  F11 / Alt+Enter    Toggle Fullscreen
+  W / Up Arrow          Throttle (manual acceleration)
+  S / Space             Brake
+  A / D / Left / Right  Steer
+  C                     Camera
+  V                     Look back
+  Escape                Pause / Back
+  F10                   Cycle windowed / borderless / fullscreen
+  F11 / Option+Enter    Toggle fullscreen
 
-Gamepad (Xbox, PlayStation DualShock 4 / DualSense, Switch Pro):
+Gamepad (Xbox, DualShock 4 / DualSense, Switch Pro):
   A / Cross or RT / R2     Throttle
   X / Square or LT / L2    Brake
-  Left Stick or D-Pad      Steer
+  Left Stick or D-pad      Steer
   LB / L1 or Y / Triangle  Camera
   RB / R1 or B / Circle    Look back
   Menu / Options           Pause
 
 SAVES
 -----
-PC saves are stored in userdata\doc\ next to rr3_pc.exe. Use "Files & saves"
-in the launcher to export backups or import saves. Importing always copies
-your existing saves to a timestamped backup folder first.
+Saves live in ~/Library/Application Support/Real Racing 3/userdata. Use the
+launcher to export backups or import saves; importing always copies your existing
+saves to a timestamped backup folder first.
