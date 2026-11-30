@@ -1,167 +1,227 @@
-![RR3 PC Port](port/assets/pcport.png)
- # Real Racing 3 PC Port
+<img src="port/assets/rr3_icon_mac.png" width="96" align="right" alt="Real Racing 3">
 
-[![Release](https://img.shields.io/github/v/release/PythonnXD/Real-Racing-3-PC-Port)](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases)
-[![Downloads](https://img.shields.io/github/downloads/PythonnXD/Real-Racing-3-PC-Port/total)](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases)
-[![License](https://img.shields.io/github/license/PythonnXD/Real-Racing-3-PC-Port)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
+# Real Racing 3 — Apple Silicon
+
+[![Release](https://img.shields.io/github/v/release/RegorTheDodger/Real-Racing-3-PC-Port-macOS)](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases)
+[![Downloads](https://img.shields.io/github/downloads/RegorTheDodger/Real-Racing-3-PC-Port-macOS/total)](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases)
+[![License](https://img.shields.io/github/license/RegorTheDodger/Real-Racing-3-PC-Port-macOS)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-macOS%20arm64-000000)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 
-A native Windows x64 port of Real Racing 3 (Android). It runs offline through Direct3D 11 (via ANGLE) and WASAPI audio, with keyboard, gamepad, and a built-in launcher packed into one executable.
+Real Racing 3 running natively on Apple Silicon. Not a stream, not a VM, not an emulator
+layer: the game's own ARM64 libraries are loaded and executed on your CPU, with the graphics
+going out over Metal. It boots to the main menu in about 15 seconds and holds **~118 FPS** at
+1820×1024, and yes — you can actually race.
 
 > [!WARNING]
-> This repo and its releases do not include any EA or Firemonkeys game files. You need to provide your own Real Racing 3 APK and `com.ea.games.r3_row` data folder.
+> **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
+> `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
 
-## Support this project by giving the repo a star!
+## Install
 
-Support the project by giving the repo a star to get recognition, also share this project to everyone who's interested in Real Racing 3!
+1. Download `RealRacing3-macOS-v1.0.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases).
+2. Open it and drag **Real Racing 3** into *Applications*.
+3. Launch it once. The launcher asks for:
+   * your **APK** (Real Racing 3 14.0.1, `arm64-v8a`, international build) — it extracts
+     `libRealRacing3.so`, `libc++_shared.so` and `libfmodex.so` into
+     `~/Library/Application Support/Real Racing 3/work_bins`,
+   * your **`com.ea.games.r3_row`** folder (the one containing `files/.depot`).
+4. Hit **LAUNCH**.
 
-## What's in it
+Your APK and data folder are only read. Saves, extracted libraries and settings all live in
+`~/Library/Application Support/Real Racing 3`, so nothing writes inside the app bundle.
 
-Opening `rr3_pc.exe` brings up the launcher. Hit **Play** and the game starts right in the same process (or run `rr3_pc.exe --play` to skip the launcher).
+The build is ad-hoc signed, not notarized: if macOS asks you to confirm the first launch of a
+downloaded copy, that is expected — open it from Finder and allow it once.
 
-Under the hood, Dynarmic translates the game's ARM64 binary into native x86-64 code on the fly, backed by a custom ELF64 loader, Bionic/JNI shims, ANGLE (OpenGL ES over Direct3D 11), DirectWrite text rendering, and WASAPI audio.
+## Requirements
 
-From the launcher you can tweak:
-- Windowed, Borderless, and Fullscreen modes (`F10` cycles modes, `F11` or `Alt+Enter` toggles fullscreen) with automatic monitor fit
-- V-Sync, frame rate cap, and removing the 30 FPS menu cap
-- Native RR3 quality presets (`Low`, `Medium`, `High`, `Ultra`), render scale (`75%` to `200%`), and anisotropic filtering (`Off` to `16x`)
-- Optional verbose console logs
-- Remappable keyboard controls (`W`/`Up` throttle, `S`/`Space` brake, `A`/`D` or Arrows steer, `C` camera, `V` look back, `Esc` pause)
-- Plug-and-play Xbox, DualShock 4, DualSense, and Switch Pro controllers (`A`/`RT` throttle, `X`/`LT` brake, `LB`/`Y` camera, `RB`/`B` look back, Left Stick or D-Pad steer)
-- Save import and export (`character.2.dat` backups)
-- Built-in update notifications and one-click or automatic updates from GitHub Releases
+| | |
+| --- | --- |
+| Mac | Apple Silicon (M1 or newer), arm64 |
+| OS | macOS 13 Ventura or newer |
+| Disk | ~13 GB free while the data zip and its extracted folder both exist |
+| Input | Keyboard or any SDL-supported gamepad |
+| You supply | Real Racing 3 14.0.1 APK + `com.ea.games.r3_row` data pack |
 
-## macOS (Apple Silicon) — v1.0
+Intel Macs are not supported; there is no x86-64 build of this port.
 
-This repository is the **Apple Silicon macOS build** of the PC port, published as **[v1.0](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases/tag/v1.0)** with a ready-to-run `.dmg`.
+## Controls
 
-**Credits:** the original Windows PC port — the ELF loader, the Dynarmic-based guest runtime, the JNI/GLES/bionic shims and every Windows layer this build sits on — is by **[PythonnXD](https://github.com/PythonnXD/Real-Racing-3-PC-Port)**. Nothing here would exist without it, and the Windows build is untouched by this port. Real Racing 3 itself is © Electronic Arts / Firemonkeys Studios; no game files and no APK are included or redistributed.
+| Action | Keyboard | Gamepad |
+| --- | --- | --- |
+| Throttle | `W` or `Up` | `A` / `RT` |
+| Brake | `S` or `Space` | `X` / `LT` |
+| Steer | `A` / `D` or arrows | Left stick / D-pad |
+| Camera | `C` | `LB` / `Y` |
+| Look back | `V` | `RB` / `B` |
+| Pause | `Esc` | `Start` |
+| Window mode | `F10` cycles, `F11` / `Alt+Enter` fullscreen | — |
 
-Same guest runtime, same `src/` — only the Windows layers are swapped: ANGLE/Metal instead of ANGLE/Direct3D 11, CoreText instead of DirectWrite, libcurl instead of WinHTTP, CoreAudio via SDL2, an AppKit launcher, and the Win32 API behind a POSIX shim. Dynarmic runs the game's ARM64 code through its **native AArch64 host backend**, so the engine runs at full speed (~118 FPS at 1820x1024 on an A18 Pro).
+Xbox, DualShock 4, DualSense and Switch Pro pads are picked up automatically; sticks and
+buttons can be remapped in `joystick_config.txt`.
 
-Install the DMG, drag **Real Racing 3** to *Applications*, launch it, and point the launcher at your own APK and `com.ea.games.r3_row` folder on first run.
+## What's inside
 
-Build from source:
+The game ships as `libRealRacing3.so`, a stripped 33 MB ARM64 binary — that is the only copy
+of the game's code that exists, so the port keeps it untouched and replaces the *operating
+system* around it instead:
+
+* **CPU** — a custom ELF64 loader plus Dynarmic's native **AArch64 host backend**, so guest
+  ARM64 runs essentially 1:1 on the Apple cores.
+* **Android runtime** — a bionic libc/libm/pthread/TLS layer, the JNI environment, the
+  Firemint Java shim (`Activity`, `Bitmap`, `Canvas`, `GlyphVector`, `SharedPreferences`, …)
+  and the asset/VFS layer that unpacks the APK's resources.
+* **Graphics** — ANGLE's **Metal** backend behind EGL 1.5 / GLES 2–3, with dynamic resize,
+  supersampled FBOs, render scale, MSAA and anisotropic filtering.
+* **Text** — **CoreText** behind a DirectWrite-shaped API. Menu labels, HUD numbers and
+  multi-line paragraph text all lay out and blit correctly.
+* **Audio** — OpenSL ES implemented on **CoreAudio** through SDL2 (24 kHz stereo).
+* **Network** — libcurl behind a WinHTTP-shaped API; the game runs offline by design.
+* **Launcher** — a small **AppKit** window for picking files, display/graphics options, and
+  importing or exporting saves (`character.2.dat`).
+
+Dynarmic and the shims all come from the original Windows port (see *Credits*); the Metal,
+CoreText, CoreAudio, AppKit and POSIX layers are what this repository adds. `port/README_MAC.md`
+has the full technical write-up, including the layer-by-layer mapping, the test status and
+every known difference.
+
+## Verified on
+
+* Apple Silicon, macOS 27.3, ANGLE Metal renderer, complete 14.0.1 data pack.
+* Boot from a stock APK: all guest libraries resolve (`unresolved=0`), asset check passes,
+  main menu with correct text at 118 FPS average / 65.6 FPS 1% low.
+* A full race: MOTORSPORTS → Formula 1 → F1 Exhibition → Cup → F1 Debut Car → RACE at Circuit
+  of The Americas — cockpit view, live HUD (lap, timer, position, speed, gear), opponents on
+  track, car accelerating and shifting up under throttle, steering and collisions responding.
+  111.6 FPS average / 62.8 FPS 1% low in-race, zero GL errors, OpenSL audio playing.
+
+## Your game files
+
+The port needs two things, and they must come from the **same game build**:
+
+1. **APK** — Real Racing 3 **14.0.1**, `arm64-v8a`, international build
+   (105,189,283 bytes). An `.apkm`/`.xapk` split bundle will not work.
+2. **Data** — `com.ea.games.r3_row/files/.depot`: tracks, cars, audio, GUI. Several GB
+   compressed; the extracted folder is ~8.5 GB.
+
+Judge a pack by the checker, not its size:
 
 ```bash
 cd port
-./fetch_deps_mac.sh   # third-party sources
-./mac/build_angle.sh  # ANGLE with the Metal backend
-./build_mac.sh        # six binaries in build-mac/
-./mac/make_app.sh     # optional: bundle them into Real Racing 3.app
+./check_rr3_data.sh ~/Downloads/RR3-14.0.1.apk ~/Downloads/com.ea.games.r3_row_ADRENO.zip
+./check_rr3_data.sh ~/Downloads/RR3-14.0.1.apk ~/Downloads/com.ea.games.r3_row   # after extracting
 ```
 
-You still need your own APK and `com.ea.games.r3_row` data folder — and the pack must be *fully downloaded*. Verify them first with `cd port && ./check_rr3_data.sh <apk> <data.zip or com.ea.games.r3_row folder>`. Full details, sources, requirements, test status and known differences: [port/README_MAC.md](port/README_MAC.md).
-
-## Installing
-
-> [!CAUTION]
-> Don't extract the game into `C:\Program Files`, since Windows can block save writes there. Use a normal folder like `C:\Games\RealRacing3PC`. The launcher backs up your existing `userdata\doc` folder before importing a save, though keeping your own copy is still smart.
-
-1. Grab `RealRacing3-PC-Port.zip` from [Releases](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases) and extract it somewhere writable like `C:\Games\RealRacing3PC`.
-2. Make sure you have your **Real Racing 3 APK** (`arm64-v8a`) and **`com.ea.games.r3_row`** data folder (the one with `files\.depot` inside).
-3. Run `rr3_pc.exe` and go to **Files & saves**.
-4. Pick your **Real Racing 3 APK** and click **Extract**. This copies `libRealRacing3.so`, `libc++_shared.so`, and `libfmodex.so` into `work_bins`.
-5. Pick your `com.ea.games.r3_row` folder (or its `files` subfolder) under **Data folder**. Once both check out, the bottom-left status switches to **Ready to launch**.
-6. If you have an existing Android save, click **Import save** and pick your `character.2.dat` or `.zip` backup.
-7. Set up Display, Graphics, and Controls however you like, then hit **Play**.
-
-Your original APK and `com.ea.games.r3_row` folder are never modified. Everything the game writes goes into the local `userdata` folder.
-
-## System requirements
+It verifies the APK really contains the three arm64 libraries and `res/xR.zip`, that the zip
+has an intact central directory, the expected `.depot` entries, and every asset the pack's own
+`asset_list_base.txtCache.txt` lists.
 
 > [!IMPORTANT]
-> Both 64-bit Windows and a 64-bit (`arm64-v8a`) Android APK are required. 32-bit Windows and `armeabi-v7a` APKs are not supported.
+> A browser that stops mid-transfer leaves `<name>.zip.crdownload` or `.crswap`. Those are not
+> archives; extracting them silently produces a half-empty `.depot`, and the game then sits on
+> "Downloading assets" forever. Let the download finish and rename it to `.zip` first.
 
-| | Minimum | Recommended |
-| --- | --- | --- |
-| OS | Windows 7? (64-Bit) and up | Windows 7? (64-Bit) and up |
-| CPU | Intel Core i3-6100 / AMD Ryzen 3 1200 | Intel Core i5-10400 / AMD Ryzen 5 3600 |
-| RAM | 4 GB | 8 GB |
-| Graphics | Intel UHD 620 / NVIDIA GTX 750 / AMD R7 260 | NVIDIA GTX 1050 / AMD RX 560 |
-| Storage | 10 GB free space | 10 GB free space |
+All GPU texture flavours work — Adreno (`.atc.dds.z`), Mali (`.etc.dds.z`),
+Xclipse/Tegra (`.dxt.dds.z`), PowerVR (`.ptc.pvr.z`). The flavour is detected at startup;
+Adreno is the most tested.
+
+## Build from source
+
+Requirements: Xcode Command Line Tools, CMake ≥ 3.20, Ninja, SDL2 (`brew install cmake ninja sdl2`).
+
+```bash
+cd port
+./fetch_deps_mac.sh    # dynarmic, boost, zlib, rg-etc1, stb, ANGLE headers
+./mac/build_angle.sh   # ANGLE with the Metal backend (~long; needs depot_tools)
+./build_mac.sh         # six binaries in build-mac/
+```
+
+If you already have `libEGL.dylib` and `libGLESv2.dylib` with ANGLE's Metal backend, drop them
+into `third_party/angle-macos/lib` and skip the ANGLE step.
+
+Then either run the binaries directly:
+
+```bash
+./build-mac/rr3_pc            # AppKit launcher
+./build-mac/rr3_pc --play     # straight into the game
+```
+
+…or make a real app bundle:
+
+```bash
+./mac/make_app.sh                    # dev copy in /Applications, reuses run/rr3_pc.ini
+./mac/make_app.sh --portable ./out   # redistributable Real Racing 3.app (used for the DMG)
+```
+
+## Tests
+
+All five suites are built by `build_mac.sh` and restore nothing from the network:
+
+| Binary | Covers |
+| --- | --- |
+| `test_smoke` | SDL, zlib, Dynarmic boot |
+| `test_elf_cpu` | ELF loader, SVC trampolines, JIT (real-library load skips without game data) |
+| `test_bionic_vfs` | bionic libc, VFS and asset unpacking (4 tests skip without game data) |
+| `test_gles_jni` | ANGLE/Metal GLES, guest GL calls, JNI round-trip, texture decoders, glyph-texturing |
+| `test_input_resize` | input mapping, dynamic resize, supersampling FBO, window modes |
+
+Point the fixture-dependent tests at a real install with
+`RR3_TEST_GAME_DIR="$HOME/Library/Application Support/Real Racing 3" ./test_elf_cpu`.
+
+Useful runtime flags for debugging: `--verbose`, `--dump-at-sec <n> <png>`,
+`--tap-at-sec` / `--key-at-sec` (scripted guest input), `--max-seconds`,
+`RR3_LAUNCHER_LAYOUT_CHECK=1` (prints every launcher control and a layout problem count).
 
 ## FAQ
 
-### Is this an emulator?
-No. There's no Android OS, Linux kernel, or VM running. `rr3_pc.exe` translates ARM64 instructions straight into native x86-64 code with Dynarmic and calls Windows APIs (Direct3D 11 via ANGLE, WASAPI, DirectWrite, SDL2) directly.
+**Is this an emulator?**
+No. There is no Android OS, Linux kernel or VM. The game's ARM64 code is translated by
+Dynarmic straight to native ARM64 and macOS APIs are called directly.
 
-### Can you provide the game data?
-No. All tracks, cars, audio, UI assets, and game binaries belong to EA and Firemonkeys, so you have to supply your own copy.
+**Can you send me the game?**
+No. Tracks, cars, audio, UI assets and the engine binaries belong to EA and Firemonkeys. Bring
+your own APK and data folder.
 
-### Why does it need the APK?
-The `com.ea.games.r3_row` folder only has assets inside `.depot`. The compiled engine libraries (`libRealRacing3.so`, `libc++_shared.so`, and `libfmodex.so`) live inside the APK, so the launcher extracts them once to run the game.
+**Why is an APK needed at all?**
+`com.ea.games.r3_row` only holds assets inside `.depot`. The compiled engine libraries live in
+the APK, so the launcher extracts them once.
 
-### What version does it work with right now?
-Tested perfectly on (Vanilla) Real Racing 3 v14.0.1 (`arm64-v8a`), Project Resurrection (`Online currently doesn't work`) .
+**Which version works?**
+Vanilla Real Racing 3 14.0.1. Other `arm64-v8a` builds are untested; `armeabi-v7a` APKs will
+not work.
 
-### Can it work with other versions of Real Racing 3?
-Untested. Other `arm64-v8a` builds may boot, though some PC patches are locked to the tested binary so unknown builds don't break. 32-bit `armeabi-v7a` APKs won't work.
+**Stuck on "Downloading assets"?**
+Almost always a truncated or mismatched data pack. Run `check_rr3_data.sh`, make sure the APK
+and pack are the same build, and enable verbose logs for the `[RR3] Depot profile:` line.
 
-### Can I play Project Resurrection with this?
-Yes, but not a smooth experience. Point **Data folder** at your extracted Project Resurrection `com.ea.games.r3_row` folder and select a matching `arm64-v8a` APK in **Files & saves**. The port detects the pack's texture format and UI assets on startup, though the Project Resurrection's online functionality is still unplayable.
+**Why do online cards say "CONNECT TO THE INTERNET"?**
+The port runs offline: EA's Cloudcell service no longer resolves, so online-only events show
+the game's own dialog. Single-player racing, championships and F1 Exhibition all work.
 
-### What GPU file of the game does it need?
-Any of them. The port scans your `.depot` folder on startup and works with Adreno (`.atc.dds.z`), Mali (`.etc.dds.z`), Xclipse/Tegra (`.dxt.dds.z`), and PowerVR (`.ptc.pvr.z`) packs. You do not need to match the Android GPU variant to your PC graphics card.
+**Can I move the app?**
+Yes, anywhere. Settings and extracted libraries stay in
+`~/Library/Application Support/Real Racing 3`.
 
-If you have a choice, Adreno is the most tested so far, and DXT packs decode directly on your PC GPU while Adreno, Mali, and PowerVR decode on the CPU as textures load.
-
-### Why do I get stuck on the downloading assets screen?
-If you already have the full game data and still get stuck on "Downloading assets", check these:
-
-- Update to the latest release. Older builds only exposed Adreno textures and had stricter UI resolution checks, which caused Mali, Xclipse, PowerVR, and high-resolution phone backups to get stuck looking for missing files.
-- Make sure your APK and `com.ea.games.r3_row` backup come from the same game build. If the build ID inside `.depot/asset_list_base.txtCache.txt` does not match the APK, the game treats the local files as outdated and tries to re-download them.
-- Keep your APK path set in **Files & saves**. If your backup only copied `.depot` without `files/apk/res/`, the port needs the APK to unpack its internal resource files into `userdata/apk/res/`.
-- Double-check that your selected **Data folder** points to `com.ea.games.r3_row` (with `files\.depot` inside) and that the archive finished extracting cleanly.
-
-Turning on **Verbose logs** under **Graphics** prints a `[RR3] Depot profile:` line on startup showing the detected GPU format, UI tier, `apk_res` status, and `cache_build` ID, which helps narrow down what mismatched.
-
-### Is it done?
-Not yet, some bugs, compatibility, performance are still worked on, online implementation (Project Resurrection Online Functionality) is coming soon.
-
-### Will you make the port for Linux and macOS?
-Windows is the focus right now, though a Linux port is possible later since most of the core runtime (`Dynarmic`, `SDL2`, `zlib`) is already cross-platform and only the Windows-specific layers (Win32 launcher, DirectWrite, ANGLE D3D11, and Win32 memory calls) need Linux equivalents. Community PRs are welcome.
-
-If you're on an Apple Silicon Mac, someone has already put together a macOS port you can check out [here on Reddit](https://www.reddit.com/r/RealRacing3/s/UUhAgimbK8).
-
-## Building from source
-
-You'll need Visual Studio 2022 (MSVC x64 C++20), CMake, and Ninja, plus these dependencies under `port/third_party/`:
-
-- `dynarmic` (A64 frontend with bundled externals)
-- `boost` (headers for Dynarmic)
-- `zlib`
-- `SDL2` (VC x64 prebuilt)
-- `angle/angle-x64` (`libEGL.dll`, `libGLESv2.dll`, `d3dcompiler_47.dll`, headers, and `.lib`)
-- `single_header/rg_etc1.{h,cpp}`
-
-Then build and package:
-
-```bat
-port\build.cmd rr3_pc test_input_resize
-port\package_dist.cmd
-```
-
-## AI usage
-
-AI is used to help write parts of the codebase, including the runtime shims, graphics and audio bridges, and the Win32 launcher. Every build and fix gets compiled and tested on real Windows hardware against the Android version so the visuals, audio, UI, quality presets, and controls match the original game.
+**Where does the Windows port live?**
+This macOS build is a fork of it — see *Credits* below. That project is unchanged by this one.
 
 ## Credits
 
-Built with help from these open-source projects:
-
-- [azahar-emu/dynarmic](https://github.com/azahar-emu/dynarmic) (fork of [merryhime/dynarmic](https://github.com/merryhime/dynarmic)): ARM64-to-x64 JIT
-- [azahar-emu/ext-boost](https://github.com/azahar-emu/ext-boost): Boost headers for Dynarmic
-- [google/angle](https://github.com/google/angle) (Win64 builds from [mmozeiko/build-angle](https://github.com/mmozeiko/build-angle)): OpenGL ES to Direct3D 11
-- [libsdl-org/SDL](https://github.com/libsdl-org/SDL): windowing, WASAPI audio, and keyboard/gamepad input
-- [madler/zlib](https://github.com/madler/zlib): ZIP inflation, PNG dumps, and save backups
-- [richgel999/rg-etc1](https://github.com/richgel999/rg-etc1): ETC1 texture decoding
-- [nothings/stb](https://github.com/nothings/stb): `stb_image.h`
-- [Project Resurrection](https://prr3.devel60.net/): A revival project this port uses for online functionality and the recommended distributor to play with the port
+* **Original port (runtime and Windows build): [PythonnXD](https://github.com/PythonnXD/Real-Racing-3-PC-Port).**
+  This macOS version reuses its ELF loader, Dynarmic guest runtime, JNI/GLES/bionic/input
+  shims and tooling, and replaces the Windows host layers. Without that work there would be
+  nothing here to build on.
+* **Real Racing 3** © Electronic Arts / Firemonkeys Studios. All trademarks, binaries and game
+  assets remain theirs; nothing of it is redistributed here.
+* [azahar-emu/dynarmic](https://github.com/azahar-emu/dynarmic) — ARM64 JIT
+* [google/angle](https://github.com/google/angle) — GLES over Metal
+* [libsdl-org/SDL](https://github.com/libsdl-org/SDL) — windowing, CoreAudio, input
+* [madler/zlib](https://github.com/madler/zlib), [richgel999/rg-etc1](https://github.com/richgel999/rg-etc1),
+  [nothings/stb](https://github.com/nothings/stb), [azahar-emu/ext-boost](https://github.com/azahar-emu/ext-boost)
 
 ## License
 
-The runtime and launcher source code is licensed under the [GNU General Public License v3.0](LICENSE). You can use, modify, and redistribute it under GPL-3.0 terms.
-
-Real Racing 3 and all associated trademarks, binaries, and game assets belong to Electronic Arts Inc. and Firemonkeys.
+The port's source is [GPL-3.0](LICENSE): use it, modify it, redistribute it under the same
+terms. Real Racing 3 and everything shipped inside the APK or `.depot` is not covered by that
+license and is not distributed here.

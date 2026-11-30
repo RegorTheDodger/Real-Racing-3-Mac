@@ -241,7 +241,7 @@ The `port/run/` directory used for this experiment is gitignored scratch space: 
 an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
 `boot_splash.png` frame dump.
 
-## Known differences from the Windows build
+## Limitations and port notes
 
 * The self-updater is Windows-only. Update *checking* works (`--check-update` goes
   through the libcurl WinHTTP shim); installation is disabled, so update manually.
