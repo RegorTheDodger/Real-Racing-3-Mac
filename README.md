@@ -28,7 +28,7 @@ accelerating and shifting under throttle, at roughly 115 FPS with the title bar 
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.1.0.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** (Real Racing 3 14.0.1, `arm64-v8a`, international build) — it extracts
