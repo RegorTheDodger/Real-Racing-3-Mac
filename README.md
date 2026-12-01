@@ -19,12 +19,13 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 
 ## See it running
 
-[![Demo: an F1 Exhibition race on Apple Silicon](docs/demo-poster.jpg)](docs/demo.mp4)
+[![Demo: an F1 race on Apple Silicon](docs/demo-poster.jpg)](docs/demo.mp4)
 
-A 1:40 recording of the macOS build racing the **Formula 1 Exhibition at Circuit of The Americas**
-— cockpit view, live HUD (lap, timer, position, speed, gear), opponents on track, the F1 Debut Car
-accelerating and shifting under throttle, at roughly 115 FPS with the title bar showing
-`[windowed][1820x1024][115.7 FPS]`. Click the frame to play it (`docs/demo.mp4`, 1726×1080, 1:40, 18 MB).
+A one-minute clip of the macOS build racing an **F1 Grand Prix** — green lights, cockpit view, live
+HUD (lap, timer, position, speed), the car accelerating and shifting under throttle, through to
+`RACE COMPLETE`. Click the frame to play it (`docs/demo.mp4`, 768×480, 1:00, 3.6 MB — kept under
+GitHub's 10 MB limit for inline video, which is why it is clipped and downscaled rather than the
+full 1820×1024 capture).
 
 ## Install
 
@@ -99,14 +100,16 @@ every known difference.
 ## Verified on
 
 * Apple Silicon, macOS 27.3, ANGLE Metal renderer, complete 14.0.1 data pack.
+* The demo clip is a real capture: 1820×1024 render at ~115 FPS (`[windowed][1820x1024][115.7 FPS]`
+  in the title bar of the source recording), trimmed to the race and scaled down for GitHub.
 * Boot from a stock APK: all guest libraries resolve (`unresolved=0`), asset check passes,
   main menu with correct text at 118 FPS average / 65.6 FPS 1% low.
 * A full race: MOTORSPORTS → Formula 1 → F1 Exhibition → Cup → F1 Debut Car → RACE at Circuit
   of The Americas — cockpit view, live HUD (lap, timer, position, speed, gear), opponents on
   track, car accelerating and shifting up under throttle, steering and collisions responding.
   111.6 FPS average / 62.8 FPS 1% low in-race, zero GL errors, OpenSL audio playing.
-* Recorded on video: [the demo above](docs/demo.mp4) is that race played on this build
-  (`115.7 FPS` in the title bar, per-frame `1820×1024`).
+* Recorded on video: [the demo above](docs/demo.mp4) is an F1 race played on this build
+  (`115.7 FPS` in the title bar of the full-resolution capture it was trimmed from).
 * Project Resurrection's **b62** APK with its matching Adreno pack: `gpu=Adreno (ATC)`,
   `gui=960x640`, `apk_res=OK`, `unresolved=0`, 109 FPS average in the menu.
 
