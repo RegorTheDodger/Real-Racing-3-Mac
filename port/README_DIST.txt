@@ -1,10 +1,12 @@
-Real Racing 3 — Apple Silicon macOS port, v1.0
+Real Racing 3 — Apple Silicon macOS port, v1.1
 ==============================================
 
 GAME FILES REQUIRED
 -------------------
 This download contains only the macOS runtime and launcher. No EA or Firemonkeys
 game files are bundled. You need two items from Android, from the SAME game build:
+
+The launcher's "Get game files…" button opens both download pages in your browser.
 
 1. Real Racing 3 APK — version 14.0.1, arm64-v8a, international build
    (105,189,283 bytes). An .apkm or .xapk split bundle will not work.

@@ -79,7 +79,8 @@ system* around it instead:
 * **Audio** — OpenSL ES implemented on **CoreAudio** through SDL2 (24 kHz stereo).
 * **Network** — libcurl behind a WinHTTP-shaped API; the game runs offline by design.
 * **Launcher** — a small **AppKit** window for picking files, display/graphics options, and
-  importing or exporting saves (`character.2.dat`).
+  importing or exporting saves (`character.2.dat`). Its **Get game files…** button opens the
+  APK and data-pack download pages in your browser, so you do not have to hunt for the links.
 
 Dynarmic and the shims all come from the original Windows port (see *Credits*); the Metal,
 CoreText, CoreAudio, AppKit and POSIX layers are what this repository adds. `port/README_MAC.md`
@@ -108,7 +109,8 @@ The port needs two things, and they must come from the **same game build**:
 ### Where to get them — Project Resurrection
 
 Both files are distributed by **[Project Resurrection](https://prr3.devel60.net/)**, the community
-project that keeps RR3 installable and playable after EA shut the game down. Direct links:
+project that keeps RR3 installable and playable after EA shut the game down. The launcher's
+**Get game files…** button opens these same links in your browser; they are listed here too:
 
 | What | Direct link |
 | --- | --- |

@@ -292,8 +292,8 @@ static std::filesystem::path ExecutableDir() {
     const CGFloat statusH = std::ceil(statusFont.pointSize * 1.35) * 3.0;
 
     // Rows plus whatever NSBox spends on its title/insets (measured, not guessed).
-    // 104pt of content = two rows + buttons; 51pt = controls + hint.
-    const CGFloat dataBoxH = 104 + BoxChromeHeight();
+    // 142pt of content = two rows + buttons + the download-links row; 51pt = controls + hint.
+    const CGFloat dataBoxH = 142 + BoxChromeHeight();
     const CGFloat displayBoxH = 51 + BoxChromeHeight();
 
     CGFloat y = 18;
@@ -389,6 +389,21 @@ static std::filesystem::path ExecutableDir() {
         [dataInner addSubview:button];
         buttonX += b.width + 8;
     }
+
+    // ---- Where to get the game files (browser, not the launcher) ----
+    rowY += 28 + 10;
+    NSButton* getFiles = [NSButton buttonWithTitle:@"Get game files…"
+                                            target:self
+                                            action:@selector(showGameFileLinks:)];
+    getFiles.frame = NSMakeRect(12, rowY, 150, 28);
+    getFiles.bezelStyle = NSBezelStyleRounded;
+    getFiles.controlSize = NSControlSizeSmall;
+    [dataInner addSubview:getFiles];
+    [self addText:@"Opens the APK + data pack download pages in your browser"
+             font:[NSFont systemFontOfSize:11.0]
+            color:[NSColor secondaryLabelColor]
+           toView:dataInner
+                x:170 y:rowY + 7 width:kContentWidth - 170 - 12 lines:1];
 
     // ---- Display / graphics ----
     NSBox* displayBox = [self addSection:@"Display & graphics" toView:content
@@ -598,6 +613,31 @@ static std::filesystem::path ExecutableDir() {
     std::filesystem::create_directories(std::filesystem::path(_cfg.userdata_dir) / "doc", ec);
     NSString* path = ToNSString(std::filesystem::path(_cfg.userdata_dir) / "doc");
     [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:path]];
+}
+
+// Game files are not redistributed with the port, so the launcher only points at the
+// mirror pages and lets the user download in their own browser.
+- (void)showGameFileLinks:(id)sender {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"Game files you need";
+    alert.informativeText =
+        @"The port ships without game files. Download both in your browser:\n\n"
+        @"• APK (arm64-v8a) — the game's ARM64 libraries. Pick it with “APK (arm64-v8a)” → Browse…, "
+        @"then click Extract libraries.\n"
+        @"• Data pack — the com.ea.games.r3_row asset folder (Adreno, ~4.7 GB). "
+        @"Unzip it, then pick its files folder with “Data folder” → Browse….";
+    [alert addButtonWithTitle:@"Open APK link"];
+    [alert addButtonWithTitle:@"Open data pack link"];
+    [alert addButtonWithTitle:@"Close"];
+
+    NSString* url = nil;
+    const NSModalResponse choice = [alert runModal];
+    if (choice == NSAlertFirstButtonReturn) {
+        url = @"https://rr3-apk.devel60.net/rr3-b62.apk";
+    } else if (choice == NSAlertSecondButtonReturn) {
+        url = @"https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_adreno.zip";
+    }
+    if (url) [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:url]];
 }
 
 - (void)playTapped:(id)sender {
