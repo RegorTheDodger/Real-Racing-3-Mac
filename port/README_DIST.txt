@@ -8,6 +8,10 @@ game files are bundled. You need two items from Android, from the SAME game buil
 
 The launcher's "Get game files…" button opens both download pages in your browser.
 
+  APK        https://rr3-apk.devel60.net/rr3-b62.apk
+  Data pack  https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_adreno.zip
+  All packs  https://rr3-upload.devel60.net/asset_zips/
+
 1. Real Racing 3 APK — version 14.0.1, arm64-v8a, international build
    (105,189,283 bytes). An .apkm or .xapk split bundle will not work.
    The APK holds the compiled engine: libRealRacing3.so, libc++_shared.so and
