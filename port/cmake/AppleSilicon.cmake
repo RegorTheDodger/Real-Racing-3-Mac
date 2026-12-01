@@ -20,7 +20,7 @@ set(CMAKE_OBJCXX_STANDARD 20)
 
 # This fork publishes its own releases, so the launcher's update check must follow them
 # instead of the Windows upstream's tags.
-add_compile_definitions("RR3_GITHUB_REPO_SLUG=\"RegorTheDodger/Real-Racing-3-PC-Port-macOS\"")
+add_compile_definitions("RR3_GITHUB_REPO_SLUG=\"RegorTheDodger/Real-Racing-3-Mac\"")
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)

@@ -30,7 +30,7 @@ No game files are bundled here. Real Racing 3 is (c) Electronic Arts / Firemonke
 Studios. This port is a fork of PythonnXD's Windows PC port:
 https://github.com/PythonnXD/Real-Racing-3-PC-Port
 Source for this macOS build:
-https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS
+https://github.com/RegorTheDodger/Real-Racing-3-Mac
 
 Requirements: Apple Silicon Mac, macOS 13 or newer.
 Settings and extracted libraries live in ~/Library/Application Support/Real Racing 3.

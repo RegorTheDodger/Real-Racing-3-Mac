@@ -2,9 +2,9 @@
 
 # Real Racing 3 — Apple Silicon
 
-[![Release](https://img.shields.io/github/v/release/RegorTheDodger/Real-Racing-3-PC-Port-macOS)](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases)
-[![Downloads](https://img.shields.io/github/downloads/RegorTheDodger/Real-Racing-3-PC-Port-macOS/total)](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases)
-[![License](https://img.shields.io/github/license/RegorTheDodger/Real-Racing-3-PC-Port-macOS)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/RegorTheDodger/Real-Racing-3-Mac)](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases)
+[![Downloads](https://img.shields.io/github/downloads/RegorTheDodger/Real-Racing-3-Mac/total)](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases)
+[![License](https://img.shields.io/github/license/RegorTheDodger/Real-Racing-3-Mac)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%20arm64-000000)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
 
@@ -28,7 +28,7 @@ accelerating and shifting under throttle, at roughly 115 FPS with the title bar 
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** (Real Racing 3 14.0.1, `arm64-v8a`, international build) — it extracts
