@@ -28,7 +28,7 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.1.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.1.2.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** (Project Resurrection's build — the launcher's **Get game files…** button has both

@@ -1,4 +1,4 @@
-Real Racing 3 — Apple Silicon macOS port, v1.1.1
+Real Racing 3 — Apple Silicon macOS port, v1.1.2
 ===============================================
 
 GAME FILES REQUIRED
