@@ -24,7 +24,7 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 A 1:40 recording of the macOS build racing the **Formula 1 Exhibition at Circuit of The Americas**
 — cockpit view, live HUD (lap, timer, position, speed, gear), opponents on track, the F1 Debut Car
 accelerating and shifting under throttle, at roughly 115 FPS with the title bar showing
-`[windowed][1820x1024][115.7 FPS]`. Click the frame to play it (`docs/demo.mp4`, 1726×1080, 1:40, ~17 MB).
+`[windowed][1820x1024][115.7 FPS]`. Click the frame to play it (`docs/demo.mp4`, 1726×1080, 1:40, 18 MB).
 
 ## Install
 
@@ -120,17 +120,25 @@ The port needs two things, and they must come from the **same game build**:
 2. **Data** — `com.ea.games.r3_row/files/.depot`: tracks, cars, audio, GUI. Several GB
    compressed; the extracted folder is ~8.5 GB.
 
-### Everyone starts with everything unlocked
+### Everything unlocked, or a career from 0%
 
-Project Resurrection's APK and data pack are **not a fresh account**: install them and the career
-is already complete — every series, car and upgrade is available from the main menu, and you can
-drop straight into any event (that's why the demo above is an F1 race on a first launch).
+Project Resurrection's data pack **ships an unlocked save**: `files/doc/character.2.dat`
+(4,447,697 bytes) already has every series, car and upgrade, and the game copies it into your
+profile on first launch — that is why the demo above is an F1 race on a first boot. Deleting your
+profile save does **not** start a new career: the next launch just restores the pack's copy
+(verified here — an empty profile boots and lands with that exact 4.4 MB save).
 
-Want to play the career **from 0%** instead, like a new player? The save is local — delete your
-`character.2.dat` and the game rebuilds a blank career the next time it starts. Your saves live in
-`~/Library/Application Support/Real Racing 3/userdata/doc` for the app, or `port/run/userdata/doc`
-when running from a source build; the launcher's **Open saves folder** button takes you there.
-Back the folder up first if you want the unlocked career back.
+The pack also ships two "no progress" variants next to it:
+
+* `character.2.dat_vip_no upgrade_no progress` — nothing unlocked, which is what a career from 0%
+  looks like. Verified here: copy it over your `character.2.dat`, launch, and it is kept as-is
+  instead of being replaced by the unlocked save.
+* `character.2.dat_vip_max_upgrades_no progress` — same, with every car fully upgraded.
+
+To use one, open the game's save folder — **Open saves folder** in the launcher
+(`~/Library/Application Support/Real Racing 3/userdata/doc` for the app, `port/run/userdata/doc` for a
+source build) — quit the game, then copy the variant over `character.2.dat` (keep a copy of the
+original first if you want the unlocked career back).
 
 ### Where to get them — Project Resurrection
 

@@ -1,5 +1,5 @@
-Real Racing 3 — Apple Silicon macOS port, v1.1
-==============================================
+Real Racing 3 — Apple Silicon macOS port, v1.1.0
+===============================================
 
 GAME FILES REQUIRED
 -------------------
@@ -34,6 +34,16 @@ QUICK START
    "Ready to launch".
 4. Optional: Import save to bring in an Android character.2.dat or .zip backup.
 5. Adjust Display, Graphics or Controls if you like, then press LAUNCH.
+
+UNLOCKED SAVE VS A CAREER FROM 0%
+---------------------------------
+Project Resurrection's data pack ships an unlocked save (files/doc/character.2.dat)
+that the game copies in on first launch, so everything is available from the
+start. Deleting your save does not give a fresh career: the next launch restores
+the pack's copy. For a 0% career, quit the game and copy the pack's
+"character.2.dat_vip_no upgrade_no progress" over your character.2.dat in the
+saves folder (the launcher's "Open saves folder" button); use
+"..._vip_max_upgrades_no progress" for the same with fully upgraded cars.
 
 Settings, extracted libraries and saves live in
 ~/Library/Application Support/Real Racing 3 — nothing is written inside the app.

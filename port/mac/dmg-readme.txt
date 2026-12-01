@@ -26,6 +26,14 @@ Real Racing 3 — Apple Silicon macOS port (v@VERSION@)
 
 3. Press LAUNCH. No account, no online services required.
 
+Project Resurrection's data pack ships an UNLOCKED save that the game copies in on
+first launch, so every series, car and upgrade is there from the start. Deleting
+your save does not create a fresh career (it comes back next launch). For a 0%
+career, quit the game and copy the pack's
+"character.2.dat_vip_no upgrade_no progress" over your character.2.dat in the saves
+folder ("Open saves folder" in the launcher); "..._vip_max_upgrades_no progress"
+gives the same with fully upgraded cars.
+
 No game files are bundled here. Real Racing 3 is (c) Electronic Arts / Firemonkeys
 Studios. This port is a fork of PythonnXD's Windows PC port:
 https://github.com/PythonnXD/Real-Racing-3-PC-Port
