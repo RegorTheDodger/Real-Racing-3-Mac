@@ -1,4 +1,4 @@
-Real Racing 3 — Apple Silicon macOS port, v1.1.0
+Real Racing 3 — Apple Silicon macOS port, v1.1.1
 ===============================================
 
 GAME FILES REQUIRED
@@ -12,8 +12,8 @@ The launcher's "Get game files…" button opens both download pages in your brow
   Data pack  https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_adreno.zip
   All packs  https://rr3-upload.devel60.net/asset_zips/
 
-1. Real Racing 3 APK — version 14.0.1, arm64-v8a, international build
-   (105,189,283 bytes). An .apkm or .xapk split bundle will not work.
+1. Real Racing 3 APK — Project Resurrection's current arm64-v8a build (b62,
+   107,558,708 bytes). An .apkm or .xapk split bundle will not work.
    The APK holds the compiled engine: libRealRacing3.so, libc++_shared.so and
    libfmodex.so. Without those there is no game code to run.
 

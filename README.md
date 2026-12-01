@@ -28,10 +28,11 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.1.0.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.1.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
-   * your **APK** (Real Racing 3 14.0.1, `arm64-v8a`, international build) — it extracts
+   * your **APK** (Project Resurrection's build — the launcher's **Get game files…** button has both
+     links, so you do not have to download anything by hand) — it extracts
      `libRealRacing3.so`, `libc++_shared.so` and `libfmodex.so` into
      `~/Library/Application Support/Real Racing 3/work_bins`,
    * your **`com.ea.games.r3_row`** folder (the one containing `files/.depot`).
@@ -51,7 +52,7 @@ downloaded copy, that is expected — open it from Finder and allow it once.
 | OS | macOS 13 Ventura or newer |
 | Disk | ~13 GB free while the data zip and its extracted folder both exist |
 | Input | Keyboard or any SDL-supported gamepad |
-| You supply | Real Racing 3 14.0.1 APK + `com.ea.games.r3_row` data pack |
+| You supply | Project Resurrection APK + `com.ea.games.r3_row` data pack |
 
 Intel Macs are not supported; there is no x86-64 build of this port.
 
@@ -116,8 +117,7 @@ every known difference.
 
 The port needs two things, and they must come from the **same game build**:
 
-1. **APK** — Real Racing 3 **14.0.1**, `arm64-v8a`, international build: the stock APK
-   (105,189,283 bytes) or Project Resurrection's current **b62** build (107,558,708 bytes).
+1. **APK** — Project Resurrection's current **b62** build, `arm64-v8a` (107,558,708 bytes).
    An `.apkm`/`.xapk` split bundle will not work.
 2. **Data** — `com.ea.games.r3_row/files/.depot`: tracks, cars, audio, GUI. Several GB
    compressed; the extracted folder is ~8.5 GB.
@@ -144,34 +144,29 @@ original first if you want the unlocked career back).
 
 ### Where to get them — Project Resurrection
 
-Both files are distributed by **[Project Resurrection](https://prr3.devel60.net/)**, the community
-project that keeps RR3 installable and playable after EA shut the game down. The launcher's
-**Get game files…** button opens these same links in your browser; they are listed here too:
+Both files come from **[Project Resurrection](https://prr3.devel60.net/)**, the community project
+that keeps RR3 installable and playable after EA shut the game down.
 
-| What | Direct link |
+**You do not need to download these by hand.** The launcher's **Get game files…** button opens
+these same pages in your browser for you; the app fetches nothing itself and bundles nothing, it
+just saves you from hunting for the links:
+
+| What | Link |
 | --- | --- |
-| **APK** (latest build, b62) | [rr3-apk.devel60.net/rr3-b62.apk](https://rr3-apk.devel60.net/rr3-b62.apk) |
-| **Data pack — Adreno** (most tested here) | [com.ea.games.r3_row_adreno.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_adreno.zip) |
-| Data pack — Mali | [com.ea.games.r3_row_mali.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_mali.zip) |
-| Data pack — Xclipse / Tegra | [com.ea.games.r3_row_xclipse-002.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_xclipse-002.zip) |
-| Data pack — PowerVR | [com.ea.games.r3_row_powervr-002.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_powervr-002.zip) |
-| All asset zips (browse) | [rr3-upload.devel60.net/asset_zips/](https://rr3-upload.devel60.net/asset_zips/) |
-| Install guide | [prr3.devel60.net/getting_started](https://prr3.devel60.net/getting_started/) |
-| Manual install guide | [prr3.devel60.net/manual-install](https://prr3.devel60.net/manual-install/) |
-| Project site / FAQ / issues | [prr3.devel60.net](https://prr3.devel60.net/) · [FAQ](https://prr3.devel60.net/faq/) · [troubleshooting](https://prr3.devel60.net/troubleshoot/) |
-| Community | [Discord](https://discord.gg/project-resurrection-official-server-1482888689854971997) |
+| **APK** (b62) | [rr3-apk.devel60.net/rr3-b62.apk](https://rr3-apk.devel60.net/rr3-b62.apk) |
+| **Data pack — Adreno** (the one tested here) | [com.ea.games.r3_row_adreno.zip](https://rr3-upload.devel60.net/asset_zips/com.ea.games.r3_row_adreno.zip) |
+| All data packs, if you want another GPU flavour | [rr3-upload.devel60.net/asset_zips/](https://rr3-upload.devel60.net/asset_zips/) |
+| Project site · FAQ · troubleshooting · Discord | [prr3.devel60.net](https://prr3.devel60.net/) · [FAQ](https://prr3.devel60.net/faq/) · [troubleshooting](https://prr3.devel60.net/troubleshoot/) · [Discord](https://discord.gg/project-resurrection-official-server-1482888689854971997) |
 
-A stock vanilla APK also works — this port was verified against the plain **14.0.1** build, and
-the preservation mirror at [viduxsh.github.io/Project_RR3](https://viduxsh.github.io/Project_RR3)
-keeps that exact APK. Whichever you pick, use an APK and a data pack from the **same build**,
-otherwise the game decides its assets are out of date and asks to re-download them.
+Use the APK and the data pack from the **same build**, otherwise the game decides its assets are
+out of date and asks to re-download them.
 
 Judge a pack by the checker, not its size:
 
 ```bash
 cd port
-./check_rr3_data.sh ~/Downloads/RR3-14.0.1.apk ~/Downloads/com.ea.games.r3_row_ADRENO.zip
-./check_rr3_data.sh ~/Downloads/RR3-14.0.1.apk ~/Downloads/com.ea.games.r3_row   # after extracting
+./check_rr3_data.sh ~/Downloads/rr3-b62.apk ~/Downloads/com.ea.games.r3_row_adreno.zip
+./check_rr3_data.sh ~/Downloads/rr3-b62.apk ~/Downloads/com.ea.games.r3_row   # after extracting
 ```
 
 It verifies the APK really contains the three arm64 libraries and `res/xR.zip`, that the zip
@@ -249,8 +244,9 @@ your own APK and data folder.
 the APK, so the launcher extracts them once.
 
 **Which version works?**
-Vanilla Real Racing 3 14.0.1 and Project Resurrection's b62 build both work — both were run
-here. Other `arm64-v8a` builds are untested; `armeabi-v7a` APKs will not work.
+Project Resurrection's b62 build is the supported one, and it is what the launcher's
+game-files button links to. Vanilla 14.0.1 also runs here, but other `arm64-v8a` builds are
+untested and `armeabi-v7a` APKs will not work.
 
 **Stuck on "Downloading assets"?**
 Almost always a truncated or mismatched data pack. Run `check_rr3_data.sh`, make sure the APK

@@ -147,7 +147,7 @@ static std::filesystem::path ExecutableDir() {
 // ---------------------------------------------------------------------------
 // Launcher window
 // ---------------------------------------------------------------------------
-@interface Rr3MacLauncher : NSObject <NSApplicationDelegate>
+@interface Rr3MacLauncher : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(nonatomic, assign) BOOL playPressed;
 @end
 
@@ -161,6 +161,7 @@ static std::filesystem::path ExecutableDir() {
     NSButton* _vsyncCheck;
     NSButton* _verboseCheck;
     NSMutableArray<NSView*>* _layoutRoots;
+    BOOL _launcherDone;
     PcConfig _cfg;
     LauncherOptions _opts;
 }
@@ -316,6 +317,8 @@ static std::filesystem::path ExecutableDir() {
                                             backing:NSBackingStoreBuffered
                                               defer:NO];
     _window.title = @"Real Racing 3 — macOS Launcher";
+    _window.delegate = self;
+    _window.releasedWhenClosed = NO;
     [_window center];
 
     Rr3TopDownView* content = [[Rr3TopDownView alloc] initWithFrame:NSMakeRect(0, 0, kWindowWidth, y)];
@@ -666,12 +669,44 @@ static std::filesystem::path ExecutableDir() {
 
     SaveConfig(_opts.config_path, _cfg);
     _playPressed = YES;
+    _launcherDone = YES;
     [NSApp stopModalWithCode:1];
 }
 
 - (void)quitTapped:(id)sender {
     _playPressed = NO;
+    _launcherDone = YES;
     [NSApp stopModalWithCode:0];
+}
+
+// Bring the launcher panel back after it was hidden (Dock icon click, or the
+// app being activated again). Inside the modal session the window is only
+// ordered out, never destroyed, so its state survives the trip.
+- (void)showLauncher {
+    if (!_window || _launcherDone) return;
+    [_window makeKeyAndOrderFront:nil];
+    if (!std::getenv("RR3_LAUNCHER_REOPEN_CHECK")) [NSApp activateIgnoringOtherApps:YES];
+}
+
+// Red X: hide the panel instead of destroying it, the way the launcher behaved
+// when it left behind a hidden window. The process keeps running, so the Dock
+// icon can bring it back; the earlier build ended up with an invisible window
+// that nothing could re-open.
+- (BOOL)windowShouldClose:(NSWindow*)sender {
+    if (_launcherDone) return YES;
+    [sender orderOut:nil];
+    return NO;
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication*)sender hasVisibleWindows:(BOOL)hasVisible {
+    if (!hasVisible) [self showLauncher];
+    return YES;
+}
+
+// Dock icon click on a running app activates it; that is the reliable hook on
+// macOS when no visible window exists to receive the click.
+- (void)applicationDidBecomeActive:(NSNotification*)notification {
+    if (_window && !_launcherDone && !_window.isVisible) [self showLauncher];
 }
 
 // Render the launcher window's own view hierarchy to a PNG without showing it on
@@ -718,6 +753,23 @@ static std::filesystem::path ExecutableDir() {
 
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+
+    // Headless check for the close-then-reopen path: hide the window the way the
+    // red X does, then bring it back the way the Dock icon does. Nothing is drawn
+    // on screen (the window is parked off-screen first).
+    if (std::getenv("RR3_LAUNCHER_REOPEN_CHECK")) {
+        [_window setFrameOrigin:NSMakePoint(-30000, -30000)];
+        [self windowShouldClose:_window];
+        const BOOL hidden = !_window.isVisible;
+        [self showLauncher];
+        const BOOL back = _window.isVisible;
+        std::printf("[reopen] hidden after close: %s\n", hidden ? "YES" : "NO");
+        std::printf("[reopen] visible after reopen: %s\n", back ? "YES" : "NO");
+        std::printf("[reopen] %s\n", (hidden && back) ? "OK" : "FAILED");
+        std::fflush(stdout);
+        std::exit((hidden && back) ? 0 : 1);
+    }
+
     [NSApp runModalForWindow:_window];
     [_window orderOut:nil];
 
