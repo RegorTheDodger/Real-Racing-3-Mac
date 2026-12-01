@@ -17,9 +17,18 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
 
+## See it running
+
+[![Demo: an F1 Exhibition race on Apple Silicon](docs/demo-poster.jpg)](docs/demo.mp4)
+
+A 1:40 recording of the macOS build racing the **Formula 1 Exhibition at Circuit of The Americas**
+— cockpit view, live HUD (lap, timer, position, speed, gear), opponents on track, the F1 Debut Car
+accelerating and shifting under throttle, at roughly 115 FPS with the title bar showing
+`[windowed][1820x1024][115.7 FPS]`. Click the frame to play it (`docs/demo.mp4`, 1726×1080, 1:40, ~17 MB).
+
 ## Install
 
-1. Download `RealRacing3-macOS-v1.0.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases).
+1. Download the latest `RealRacing3-macOS-v1.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-PC-Port-macOS/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** (Real Racing 3 14.0.1, `arm64-v8a`, international build) — it extracts
@@ -96,15 +105,32 @@ every known difference.
   of The Americas — cockpit view, live HUD (lap, timer, position, speed, gear), opponents on
   track, car accelerating and shifting up under throttle, steering and collisions responding.
   111.6 FPS average / 62.8 FPS 1% low in-race, zero GL errors, OpenSL audio playing.
+* Recorded on video: [the demo above](docs/demo.mp4) is that race played on this build
+  (`115.7 FPS` in the title bar, per-frame `1820×1024`).
+* Project Resurrection's **b62** APK with its matching Adreno pack: `gpu=Adreno (ATC)`,
+  `gui=960x640`, `apk_res=OK`, `unresolved=0`, 109 FPS average in the menu.
 
 ## Your game files
 
 The port needs two things, and they must come from the **same game build**:
 
-1. **APK** — Real Racing 3 **14.0.1**, `arm64-v8a`, international build
-   (105,189,283 bytes). An `.apkm`/`.xapk` split bundle will not work.
+1. **APK** — Real Racing 3 **14.0.1**, `arm64-v8a`, international build: the stock APK
+   (105,189,283 bytes) or Project Resurrection's current **b62** build (107,558,708 bytes).
+   An `.apkm`/`.xapk` split bundle will not work.
 2. **Data** — `com.ea.games.r3_row/files/.depot`: tracks, cars, audio, GUI. Several GB
    compressed; the extracted folder is ~8.5 GB.
+
+### Everyone starts with everything unlocked
+
+Project Resurrection's APK and data pack are **not a fresh account**: install them and the career
+is already complete — every series, car and upgrade is available from the main menu, and you can
+drop straight into any event (that's why the demo above is an F1 race on a first launch).
+
+Want to play the career **from 0%** instead, like a new player? The save is local — delete your
+`character.2.dat` and the game rebuilds a blank career the next time it starts. Your saves live in
+`~/Library/Application Support/Real Racing 3/userdata/doc` for the app, or `port/run/userdata/doc`
+when running from a source build; the launcher's **Open saves folder** button takes you there.
+Back the folder up first if you want the unlocked career back.
 
 ### Where to get them — Project Resurrection
 
@@ -213,8 +239,8 @@ your own APK and data folder.
 the APK, so the launcher extracts them once.
 
 **Which version works?**
-Vanilla Real Racing 3 14.0.1. Other `arm64-v8a` builds are untested; `armeabi-v7a` APKs will
-not work.
+Vanilla Real Racing 3 14.0.1 and Project Resurrection's b62 build both work — both were run
+here. Other `arm64-v8a` builds are untested; `armeabi-v7a` APKs will not work.
 
 **Stuck on "Downloading assets"?**
 Almost always a truncated or mismatched data pack. Run `check_rr3_data.sh`, make sure the APK

@@ -3,8 +3,14 @@
 #include <filesystem>
 #include <string>
 
-inline constexpr const char* kPortVersion = "1.2.0";
-inline constexpr const char* kGithubRepoSlug = "PythonnXD/Real-Racing-3-PC-Port";
+inline constexpr const char* kPortVersion = "1.1.0";
+
+// The update check follows the releases of the fork that built this binary. The Windows
+// upstream keeps its own slug; the macOS build overrides this in AppleSilicon.cmake.
+#ifndef RR3_GITHUB_REPO_SLUG
+#define RR3_GITHUB_REPO_SLUG "PythonnXD/Real-Racing-3-PC-Port"
+#endif
+inline constexpr const char* kGithubRepoSlug = RR3_GITHUB_REPO_SLUG;
 
 enum class WindowMode {
     Windowed,
