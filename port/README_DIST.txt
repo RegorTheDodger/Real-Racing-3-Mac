@@ -20,7 +20,7 @@ WHAT'S NEW IN 1.4.1
   stock 7.6.0 support, and GPU-pack detection (Adreno / Mali / Xclipse / PowerVR).
 * About/credits panel linking the original port, its releases and the author's
   donation page.
-* Motion blur (Off / Low / Medium / High) and the startup update check from v1.2.
+* The startup update check from v1.2.
 * ARMv7 (armeabi-v7a) support is in the shared runtime, but it cannot work on
   macOS: Darwin reserves the low 4 GB that 32-bit guest code must map into. Use an
   arm64-v8a APK on macOS; the Windows/Linux port supports ARMv7.
@@ -99,6 +99,12 @@ Saves live in the active profile's userdata folder (default:
 ~/Library/Application Support/Real Racing 3/userdata). Use the launcher to export
 backups or import saves; importing always copies your existing saves to a
 timestamped backup folder first.
+
+ROADMAP
+-------
+Motion blur is temporarily disabled: the post-process does not render correctly
+yet, so there is no launcher control and motion_blur is forced off. It will
+return in a later release.
 
 CREDITS
 -------

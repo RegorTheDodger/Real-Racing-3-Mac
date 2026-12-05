@@ -208,7 +208,6 @@ static std::string PopupKey(NSPopUpButton* popup) {
     NSTextField* _apkField;
     NSPopUpButton* _modePopup;
     NSPopUpButton* _qualityPopup;
-    NSPopUpButton* _motionBlurPopup;
     NSButton* _vsyncCheck;
     NSButton* _verboseCheck;
     NSPopUpButton* _versionPopup;
@@ -526,7 +525,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
 
     // Rows plus whatever NSBox spends on its title/insets (measured, not guessed).
     const CGFloat dataBoxH = 168 + BoxChromeHeight();
-    const CGFloat displayBoxH = 76 + BoxChromeHeight();
+    const CGFloat displayBoxH = 56 + BoxChromeHeight();
     const CGFloat controlsBoxH = 196 + BoxChromeHeight();
     const CGFloat extrasBoxH = 118 + BoxChromeHeight();
     const CGFloat aboutBoxH = 96 + BoxChromeHeight();
@@ -728,19 +727,11 @@ static std::string PopupKey(NSPopUpButton* popup) {
     _verboseCheck.controlSize = NSControlSizeSmall;
     [displayInner addSubview:_verboseCheck];
 
-    _motionBlurPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, 36, 118, kRowHeight) pullsDown:NO];
-    [_motionBlurPopup addItemsWithTitles:@[@"Off", @"Low", @"Medium", @"High"]];
-    [_motionBlurPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.motion_blur)];
-    _motionBlurPopup.controlSize = NSControlSizeSmall;
-    [displayInner addSubview:_motionBlurPopup];
-    [self addText:@"Motion blur" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:12 y:40 width:88 lines:1];
-
     [self addText:@"F10 cycles window mode · F11 toggles fullscreen · Esc pauses"
              font:[NSFont systemFontOfSize:11.0]
             color:[NSColor secondaryLabelColor]
            toView:displayInner
-                x:232 y:41 width:kContentWidth - 232 - 12 lines:1];
+                x:12 y:40 width:kContentWidth - 24 lines:1];
 
     // ---- Controls: primary + secondary key per action ----
     NSBox* controlsBox = [self addSection:@"Controls" toView:content
@@ -1163,7 +1154,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
     _cfg.apk_path = PathString(FromNSString(_apkField.stringValue));
     _cfg.window_mode = static_cast<WindowMode>(_modePopup.indexOfSelectedItem);
     _cfg.quality_preset = static_cast<QualityPreset>(_qualityPopup.indexOfSelectedItem);
-    _cfg.motion_blur = static_cast<MotionBlurMode>(_motionBlurPopup.indexOfSelectedItem);
+    _cfg.motion_blur = MotionBlurMode::Off; // withdrawn from v1.2; see the roadmap
     _cfg.vsync = (_vsyncCheck.state == NSControlStateValueOn);
     _cfg.verbose_logs = (_verboseCheck.state == NSControlStateValueOn);
     _cfg.high_quality_preset = (_cfg.quality_preset == QualityPreset::Ultra);

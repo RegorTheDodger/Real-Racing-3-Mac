@@ -45,8 +45,8 @@ original author in the launcher's About panel.
 3. Press LAUNCH. No account, no online services required.
 
    The launcher also handles game version profiles, dual key bindings, mouse and
-   gamepad tuning, Discord Rich Presence and save import/export. Motion blur is in
-   Graphics (Off by default). It checks GitHub for a newer DMG at startup and offers
+   gamepad tuning, Discord Rich Presence and save import/export. Motion blur is temporarily
+   disabled in this release (see the roadmap in the README). It checks GitHub for a newer DMG at startup and offers
    a download link; set auto_check_updates=false in the config to silence that.
 
 Project Resurrection's data pack ships an UNLOCKED save that the game copies in on

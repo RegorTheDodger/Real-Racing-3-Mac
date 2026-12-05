@@ -36,7 +36,7 @@ runtime, launcher features and file layout now match the Windows port:
 * **Discord Rich Presence** — shows the current mode and version in Discord. On macOS it uses
   the Discord IPC socket in `$TMPDIR`, so the desktop app must be running.
 * **Graphics** — adjustable draw distance, text outlines, GPU-pack aware renderer defaults
-  (Adreno/Mali/Xclipse/PowerVR are detected automatically) and the motion blur from v1.2.
+  (Adreno/Mali/Xclipse/PowerVR are detected automatically).
 * **Compatibility** — APK autodetection (including Project Resurrection builds), the 7.6.0
   layout, the upstream updater/version checks, and a clearer setup/status panel.
 * **Credits** — the launcher's About section links to the original project, its releases and
@@ -117,8 +117,7 @@ system* around it instead:
   Firemint Java shim (`Activity`, `Bitmap`, `Canvas`, `GlyphVector`, `SharedPreferences`, …)
   and the asset/VFS layer that unpacks the APK's resources.
 * **Graphics** — ANGLE's **Metal** backend behind EGL 1.5 / GLES 2–3, with dynamic resize,
-  supersampled FBOs, render scale, MSAA, anisotropic filtering and optional motion blur
-  (Off / Low / Medium / High in the launcher).
+  supersampled FBOs, render scale, MSAA and anisotropic filtering.
 * **Text** — **CoreText** behind a DirectWrite-shaped API. Menu labels, HUD numbers and
   multi-line paragraph text all lay out and blit correctly.
 * **Audio** — OpenSL ES implemented on **CoreAudio** through SDL2 (24 kHz stereo).
@@ -298,6 +297,13 @@ Yes, anywhere. Settings and extracted libraries stay in
 
 **Where does the Windows port live?**
 This macOS build is a fork of it — see *Credits* below. That project is unchanged by this one.
+
+## Roadmap
+
+* **Motion blur** — the quarter-resolution radial blur added in v1.2 does not render
+  correctly on the current macOS/ANGLE Metal stack, so it is disabled in this release:
+  there is no launcher control and `motion_blur` is forced off at startup. The code stays
+  in the tree and will return once it works.
 
 ## Credits
 

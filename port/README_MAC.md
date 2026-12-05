@@ -104,12 +104,12 @@ ninja -C build-mac
 ```bash
 ./build-mac/rr3_pc          # launcher (AppKit window)
 ./build-mac/rr3_pc --play   # skip the launcher
-./build-mac/rr3_pc --play --motion-blur high   # one-off override (off|low|medium|high)
 ```
 
-The launcher's **Motion blur** row (Off / Low / Medium / High) is saved as
-`motion_blur=` in the config, alongside draw distance, the profile name, secondary keys,
-mouse and gamepad settings. It defaults to Off; the effect is a quarter-resolution
+The launcher saves draw distance, the profile name, secondary keys, mouse and gamepad
+settings. **Motion blur is disabled in v1.2** — the shader path remains in the tree but
+does not render correctly yet, so there is no launcher control and `motion_blur` is forced
+off at startup. It is tracked in the README roadmap. It defaults to Off; the effect is a quarter-resolution
 radial blur composited over the sharp frame, gated by frame-to-frame change so static
 menus, loading screens and fades stay sharp.
 
@@ -250,6 +250,7 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
 
 ## Limitations and port notes
 
+* Motion blur is withdrawn from v1.2 (roadmap item); config/CLI values are ignored.
 * The self-updater is Windows-only. On macOS the launcher checks GitHub at startup and
   offers the new `.dmg` (Download / Later / Skip This Version); `--check-update` does the
   same from the terminal. Installation is still manual. Set `auto_check_updates=false`

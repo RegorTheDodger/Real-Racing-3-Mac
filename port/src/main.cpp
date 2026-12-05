@@ -416,7 +416,13 @@ int main(int argc, char** argv) {
     if (cli_has_verbose) cfg.verbose_logs = cli_verbose;
     if (cli_has_online) cfg.online_mode = cli_online;
     if (cli_has_quality) cfg.quality_preset = cli_quality;
-    if (cli_has_motion_blur) cfg.motion_blur = cli_motion_blur;
+    // Motion blur is withdrawn from v1.2 (see the roadmap): the post-process does
+    // not render correctly on the current ANGLE/Metal stack, so ignore config and
+    // CLI requests until it is fixed.
+    if (cli_has_motion_blur && cli_motion_blur != MotionBlurMode::Off) {
+        std::fprintf(stderr, "[RR3] Motion blur is disabled in this release.\n");
+    }
+    cfg.motion_blur = MotionBlurMode::Off;
     if (cli_render_scale > 0.0f) cfg.render_scale = std::clamp(cli_render_scale, 0.5f, 2.0f);
     if (cli_has_mode) cfg.window_mode = cli_mode;
     if (cli_width >= 0) cfg.width = cli_width;
