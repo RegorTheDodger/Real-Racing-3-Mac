@@ -369,6 +369,22 @@ ReleaseInfo ParseLatestReleaseJson(const std::string& json_text, const std::stri
     info.latest_version = StripLeadingV(info.tag_name);
     if (info.release_name.empty()) info.release_name = "v" + info.latest_version;
 
+#ifdef __APPLE__
+    // Pick the macOS .dmg asset (prefer RealRacing3-macOS*.dmg). The shared
+    // parser used to only accept the Windows .zip, which made the macOS update
+    // check report "no update" forever.
+    const ParsedAsset* chosen = nullptr;
+    for (const auto& a : assets) {
+        std::string low = ToLowerAscii(a.name);
+        if (low.size() >= 4 && low.compare(low.size() - 4, 4, ".dmg") == 0 &&
+            IsTrustedGithubUrl(a.download_url)) {
+            if (!chosen || low.find("realracing3-macos") != std::string::npos) {
+                chosen = &a;
+                if (low.find("realracing3-macos") != std::string::npos) break;
+            }
+        }
+    }
+#else
     // Pick portable Windows .zip asset (prefer RealRacing3-PC-Port*.zip)
     const ParsedAsset* chosen = nullptr;
     for (const auto& a : assets) {
@@ -381,6 +397,7 @@ ReleaseInfo ParseLatestReleaseJson(const std::string& json_text, const std::stri
             }
         }
     }
+#endif
     if (chosen) {
         info.asset_name = chosen->name;
         info.download_url = chosen->download_url;

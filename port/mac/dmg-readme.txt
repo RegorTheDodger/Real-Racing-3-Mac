@@ -26,6 +26,10 @@ Real Racing 3 — Apple Silicon macOS port (v@VERSION@)
 
 3. Press LAUNCH. No account, no online services required.
 
+   The launcher's Motion blur row (Off / Low / Medium / High) is off by default. The
+   launcher also checks GitHub for a newer DMG at startup and offers a download link;
+   set auto_check_updates=false in the config if you would rather it did not.
+
 Project Resurrection's data pack ships an UNLOCKED save that the game copies in on
 first launch, so every series, car and upgrade is there from the start. Deleting
 your save does not create a fresh career (it comes back next launch). For a 0%

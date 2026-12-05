@@ -89,6 +89,11 @@ private:
     void RebuildScaleFbo();
     void DestroyScaleFbo();
     void BlitScaleFboToBackbuffer();
+    void CreateBlurResources();
+    void DestroyBlurResources();
+    void DestroyBlurTargets();
+    void CaptureBlurHistory();
+    bool MotionBlurEnabled() const { return cfg_.motion_blur != MotionBlurMode::Off; }
 
     CpuRuntime& cpu_;
     HWND hwnd_ = nullptr;
@@ -110,6 +115,36 @@ private:
     uint32_t scale_depth_rb_ = 0;
     uint32_t blit_prog_ = 0;
     uint32_t blit_vbo_ = 0;
+
+    // Optional camera/speed motion blur. The blur runs at quarter resolution and is
+    // composited over the sharp frame, so the centre stays crisp and the GPU cost
+    // is a fraction of a full-resolution post pass.
+    uint32_t blur_prog_ = 0;
+    uint32_t blur_composite_prog_ = 0;
+    uint32_t blur_tex_ = 0;
+    uint32_t blur_fbo_ = 0;
+    // Three history targets captured every frame; the blur samples the target
+    // three frames old, giving a stable shutter window instead of pulsing.
+    uint32_t blur_history_tex_[3] = {};
+    uint32_t blur_history_fbo_[3] = {};
+    int blur_history_index_ = 0;
+    int blur_history_count_ = 0;
+    int blur_target_w_ = 0;
+    int blur_target_h_ = 0;
+    int blur_taps_ = 0;
+    float blur_strength_ = 0.0f;
+    float blur_gain_ = 0.0f;
+    bool blur_history_valid_ = false;
+    int blur_prog_taps_ = 0;
+    int blur_loc_tex_ = -1;
+    int blur_loc_prev_ = -1;
+    int blur_loc_strength_ = -1;
+    int blur_loc_gain_ = -1;
+    int blur_loc_aspect_ = -1;
+    int comp_loc_tex_ = -1;
+    int comp_loc_blur_ = -1;
+    int blit_loc_tex_ = -1;
+    bool blur_announced_ = false;
 
     std::string gl_vendor_;
     std::string gl_renderer_;

@@ -15,6 +15,7 @@
 #include "configurator.h"
 #include "dist_tools.h"
 #include "platform_mac.h"
+#include "updater.h"
 
 #include <mach-o/dyld.h>
 
@@ -158,6 +159,7 @@ static std::filesystem::path ExecutableDir() {
     NSTextField* _apkField;
     NSPopUpButton* _modePopup;
     NSPopUpButton* _qualityPopup;
+    NSPopUpButton* _motionBlurPopup;
     NSButton* _vsyncCheck;
     NSButton* _verboseCheck;
     NSMutableArray<NSView*>* _layoutRoots;
@@ -295,7 +297,7 @@ static std::filesystem::path ExecutableDir() {
     // Rows plus whatever NSBox spends on its title/insets (measured, not guessed).
     // 142pt of content = two rows + buttons + the download-links row; 51pt = controls + hint.
     const CGFloat dataBoxH = 142 + BoxChromeHeight();
-    const CGFloat displayBoxH = 51 + BoxChromeHeight();
+    const CGFloat displayBoxH = 76 + BoxChromeHeight();
 
     CGFloat y = 18;
     const CGFloat titleY = y;
@@ -442,11 +444,19 @@ static std::filesystem::path ExecutableDir() {
     _verboseCheck.controlSize = NSControlSizeSmall;
     [displayInner addSubview:_verboseCheck];
 
+    _motionBlurPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, 36, 118, kRowHeight) pullsDown:NO];
+    [_motionBlurPopup addItemsWithTitles:@[@"Off", @"Low", @"Medium", @"High"]];
+    [_motionBlurPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.motion_blur)];
+    _motionBlurPopup.controlSize = NSControlSizeSmall;
+    [displayInner addSubview:_motionBlurPopup];
+    [self addText:@"Motion blur" font:LabelFont() color:[NSColor labelColor] toView:displayInner
+                x:12 y:40 width:88 lines:1];
+
     [self addText:@"F10 cycles window mode · F11 toggles fullscreen · Esc pauses"
              font:[NSFont systemFontOfSize:11.0]
             color:[NSColor secondaryLabelColor]
            toView:displayInner
-                x:12 y:36 width:kContentWidth - 24 lines:1];
+                x:232 y:41 width:kContentWidth - 232 - 12 lines:1];
 
     // ---- Actions ----
     NSButton* quit = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitTapped:)];
@@ -535,6 +545,84 @@ static std::filesystem::path ExecutableDir() {
     a.messageText = title;
     a.informativeText = message ?: @"";
     [a runModal];
+}
+
+// Launch-time update prompt. The check runs off the main thread so a slow or
+// offline network never delays the launcher; when a newer release exists, the
+// alert points at the GitHub release page where the new DMG lives.
+- (void)presentUpdate:(const ReleaseInfo&)info {
+    const bool test = std::getenv("RR3_LAUNCHER_UPDATE_PROMPT_TEST") != nullptr;
+    if (test) std::printf("[update] presenting alert latest=v%s\n", info.latest_version.c_str());
+    std::fflush(stdout);
+    NSAlert* a = [[NSAlert alloc] init];
+    a.messageText = @"Update available";
+    a.informativeText = [NSString stringWithFormat:
+        @"Real Racing 3 for macOS v%s is available — you have v%s.\n\n"
+         "Download the new DMG from the release page. Your APK, data folder, "
+         "saves and settings stay where they are.",
+        info.latest_version.c_str(), info.current_version.c_str()];
+    [a addButtonWithTitle:@"Download"];
+    [a addButtonWithTitle:@"Later"];
+    [a addButtonWithTitle:@"Skip This Version"];
+
+    if (test) {
+        NSTimer* timer = [NSTimer timerWithTimeInterval:1.5 repeats:NO block:^(NSTimer*) {
+            std::printf("[update] prompt shown, auto-dismissing\n");
+            std::fflush(stdout);
+            [NSApp abortModal];
+        }];
+        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSModalPanelRunLoopMode];
+        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSDefaultRunLoopMode];
+    }
+
+    const NSModalResponse choice = [a runModal];
+    if (test) {
+        std::printf("[update] prompt dismissed\n");
+        std::fflush(stdout);
+        std::exit(0);
+    }
+    if (choice == NSAlertFirstButtonReturn) {
+        std::string url = info.html_url;
+        if (!IsTrustedGithubUrl(url)) {
+            url = "https://github.com/" + std::string(kGithubRepoSlug) + "/releases/latest";
+        }
+        NSString* s = [NSString stringWithUTF8String:url.c_str()];
+        if (s) [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:s]];
+    } else if (choice == NSAlertThirdButtonReturn) {
+        _cfg.skipped_update_version = info.latest_version;
+        SaveConfig(_opts.config_path, _cfg);
+    }
+}
+
+- (void)checkForLauncherUpdate {
+    if (_opts.disable_update_check || !_cfg.auto_check_updates) return;
+    const std::string current = _opts.simulate_version.empty() ? std::string(kPortVersion)
+                                                               : _opts.simulate_version;
+    const std::string skipped = _cfg.skipped_update_version;
+    const bool test = std::getenv("RR3_LAUNCHER_UPDATE_PROMPT_TEST") != nullptr;
+    if (test) {
+        std::printf("[update] check start current=%s auto=%d disabled=%d\n",
+                    current.c_str(), _cfg.auto_check_updates ? 1 : 0,
+                    _opts.disable_update_check ? 1 : 0);
+        std::fflush(stdout);
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        ReleaseInfo info = CheckForUpdates(current, kGithubRepoSlug);
+        if (test) {
+            std::printf("[update] result ok=%d available=%d latest=v%s\n",
+                        info.ok ? 1 : 0, info.update_available ? 1 : 0,
+                        info.latest_version.c_str());
+            std::fflush(stdout);
+        }
+        if (!info.ok || !info.update_available) return;
+        if (!skipped.empty() && info.latest_version == skipped) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (test) std::printf("[update] delivering to main\n");
+            std::fflush(stdout);
+            if (_launcherDone) return;
+            [self presentUpdate:info];
+        });
+    });
 }
 
 - (void)browseData:(id)sender {
@@ -655,6 +743,7 @@ static std::filesystem::path ExecutableDir() {
     _cfg.apk_path = PathString(FromNSString(_apkField.stringValue));
     _cfg.window_mode = static_cast<WindowMode>(_modePopup.indexOfSelectedItem);
     _cfg.quality_preset = static_cast<QualityPreset>(_qualityPopup.indexOfSelectedItem);
+    _cfg.motion_blur = static_cast<MotionBlurMode>(_motionBlurPopup.indexOfSelectedItem);
     _cfg.vsync = (_vsyncCheck.state == NSControlStateValueOn);
     _cfg.verbose_logs = (_verboseCheck.state == NSControlStateValueOn);
     _cfg.high_quality_preset = (_cfg.quality_preset == QualityPreset::Ultra);
@@ -735,6 +824,7 @@ static std::filesystem::path ExecutableDir() {
 
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+    [self checkForLauncherUpdate];
 
     // Red-X check: pressing close must quit the whole app, so that the app icon
     // starts a visible launcher instead of activating a windowless process.

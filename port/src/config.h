@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <string>
 
-inline constexpr const char* kPortVersion = "1.1.2";
+inline constexpr const char* kPortVersion = "1.2.0";
 
 // The update check follows the releases of the fork that built this binary. The Windows
 // upstream keeps its own slug; the macOS build overrides this in AppleSilicon.cmake.
@@ -23,6 +23,14 @@ enum class QualityPreset {
     Medium,
     High,
     Ultra,
+};
+
+// Optional post-process motion blur. Off by default so untouched installs render exactly as before.
+enum class MotionBlurMode {
+    Off,
+    Low,
+    Medium,
+    High,
 };
 
 struct WindowGeometry {
@@ -45,6 +53,7 @@ struct PcConfig {
     int fps_cap = 0; // 0 = uncapped / monitor vsync
     bool unlock_menu_fps = true;
     QualityPreset quality_preset = QualityPreset::Ultra;
+    MotionBlurMode motion_blur = MotionBlurMode::Off;
     bool high_quality_preset = true; // legacy alias (true -> Ultra, false -> High)
     bool verbose_logs = false;
     bool android_tv_mode = false;
@@ -79,6 +88,9 @@ QualityPreset ParseQualityPreset(const std::string& val, QualityPreset fallback 
 const char* QualityPresetToString(QualityPreset preset);
 const char* QualityPresetToDisplayName(QualityPreset preset);
 const char* QualityPresetToAndroidStem(QualityPreset preset);
+
+MotionBlurMode ParseMotionBlur(const std::string& val, MotionBlurMode fallback = MotionBlurMode::Off);
+const char* MotionBlurToString(MotionBlurMode mode);
 
 // Global lock-free verbose logging flag shared across all runtime subsystems.
 void SetVerboseLogging(bool enabled);

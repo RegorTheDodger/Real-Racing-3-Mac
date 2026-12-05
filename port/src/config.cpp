@@ -211,6 +211,25 @@ const char* QualityPresetToAndroidStem(QualityPreset preset) {
     return "AndroidXtraHigh";
 }
 
+MotionBlurMode ParseMotionBlur(const std::string& val, MotionBlurMode fallback) {
+    std::string low = ToLower(Trim(val));
+    if (low == "off" || low == "none" || low == "0" || low == "false") return MotionBlurMode::Off;
+    if (low == "low" || low == "1" || low == "true") return MotionBlurMode::Low;
+    if (low == "medium" || low == "med" || low == "mid" || low == "2") return MotionBlurMode::Medium;
+    if (low == "high" || low == "3") return MotionBlurMode::High;
+    return fallback;
+}
+
+const char* MotionBlurToString(MotionBlurMode mode) {
+    switch (mode) {
+        case MotionBlurMode::Off:    return "off";
+        case MotionBlurMode::Low:    return "low";
+        case MotionBlurMode::Medium: return "medium";
+        case MotionBlurMode::High:   return "high";
+    }
+    return "off";
+}
+
 WindowGeometry ComputeSafeWindowGeometry(WindowMode mode,
                                          int req_w, int req_h,
                                          int display_x, int display_y, int display_w, int display_h,
@@ -324,6 +343,7 @@ PcConfig LoadConfig(const std::filesystem::path& path) {
             } else if (key == "render_scale") cfg.render_scale = std::clamp(std::stof(val), 0.5f, 2.0f);
             else if (key == "anisotropy") cfg.anisotropy = std::clamp(std::stoi(val), 1, 16);
             else if (key == "msaa_samples") cfg.msaa_samples = std::clamp(std::stoi(val), 0, 8);
+            else if (key == "motion_blur" || key == "motionblur") cfg.motion_blur = ParseMotionBlur(val, cfg.motion_blur);
             else if (key == "vsync") cfg.vsync = ParseBool(val);
             else if (key == "fps_cap") cfg.fps_cap = std::max(0, std::stoi(val));
             else if (key == "unlock_menu_fps") cfg.unlock_menu_fps = ParseBool(val);
@@ -398,6 +418,8 @@ bool SaveConfig(const std::filesystem::path& path, const PcConfig& cfg) {
         << "render_scale=" << cfg.render_scale << "\n"
         << "anisotropy=" << cfg.anisotropy << "\n"
         << "msaa_samples=" << cfg.msaa_samples << "\n"
+        << "# motion_blur: off | low | medium | high\n"
+        << "motion_blur=" << MotionBlurToString(cfg.motion_blur) << "\n"
         << "\n[logging]\n"
         << "# verbose_logs: true opens a live console window with detailed engine/JNI/GLES logs\n"
         << "verbose_logs=" << (cfg.verbose_logs ? "true" : "false") << "\n"

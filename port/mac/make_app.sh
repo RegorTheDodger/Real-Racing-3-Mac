@@ -21,6 +21,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+VERSION=$(sed -n 's/.*kPortVersion = "\([^"]*\)".*/\1/p' "$HERE/src/config.h")
+[ -n "$VERSION" ] || VERSION=0.0.0
+
 [ -x "$BUILD/rr3_pc" ] || { echo "missing $BUILD/rr3_pc (run build_mac.sh first)" >&2; exit 1; }
 ICON_SRC="$HERE/run/icon/rr3_icon_online.png"
 [ -f "$ICON_SRC" ] || ICON_SRC="$HERE/assets/rr3_icon_mac.png"
@@ -42,7 +45,7 @@ iconutil -c icns "$STAGE/AppIcon.iconset" -o "$STAGE/AppIcon.icns"
 BUNDLE="$STAGE/$APP_NAME.app"
 mkdir -p "$BUNDLE/Contents/MacOS/angle" "$BUNDLE/Contents/Resources"
 
-cat > "$BUNDLE/Contents/Info.plist" <<'PLIST'
+cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -53,8 +56,8 @@ cat > "$BUNDLE/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>rr3_pc</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>14.0.1</string>
-    <key>CFBundleVersion</key><string>14.0.1</string>
+    <key>CFBundleShortVersionString</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>
     <key>NSHighResolutionCapable</key><true/>

@@ -104,7 +104,13 @@ ninja -C build-mac
 ```bash
 ./build-mac/rr3_pc          # launcher (AppKit window)
 ./build-mac/rr3_pc --play   # skip the launcher
+./build-mac/rr3_pc --play --motion-blur high   # one-off override (off|low|medium|high)
 ```
+
+The launcher's **Motion blur** row (Off / Low / Medium / High) is saved as
+`motion_blur=` in the config. It defaults to Off; the effect is a quarter-resolution
+radial blur composited over the sharp frame, gated by frame-to-frame change so static
+menus, loading screens and fades stay sharp.
 
 On first run the launcher asks for your APK and the `com.ea.games.r3_row` folder;
 it extracts `libRealRacing3.so`, `libc++_shared.so` and `libfmodex.so` into
@@ -243,11 +249,13 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
 
 ## Limitations and port notes
 
-* The self-updater is Windows-only. Update *checking* works (`--check-update` goes
-  through the libcurl WinHTTP shim); installation is disabled, so update manually.
+* The self-updater is Windows-only. On macOS the launcher checks GitHub at startup and
+  offers the new `.dmg` (Download / Later / Skip This Version); `--check-update` does the
+  same from the terminal. Installation is still manual. Set `auto_check_updates=false`
+  in the config to silence the startup check.
 * The binary is a plain executable. `./mac/make_app.sh --portable <dir>` wraps it in a
   `Real Racing 3.app` (icon, ANGLE dylibs, launcher script) suitable for shipping in the
-  v1.0 `.dmg`; the bundled launcher keeps its config in
+  v1.2 `.dmg`; the bundled launcher keeps its config in
   `~/Library/Application Support/Real Racing 3`. `./mac/make_app.sh` with no arguments
   installs a dev-tuned copy into `/Applications` that reuses `run/rr3_pc.ini`. The bundle
   is ad-hoc signed, not notarized.

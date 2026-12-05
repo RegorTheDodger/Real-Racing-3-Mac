@@ -741,7 +741,7 @@ bool GlesBridge::Init(HWND hwnd, int width, int height, const PcConfig& cfg, int
         }
     }
 
-    if (fixed_render_h_ > 0 || std::fabs(scale - 1.0f) >= 0.01f) {
+    if (fixed_render_h_ > 0 || std::fabs(scale - 1.0f) >= 0.01f || MotionBlurEnabled()) {
         RebuildScaleFbo();
     }
 
@@ -772,6 +772,7 @@ void GlesBridge::Shutdown() {
 }
 
 void GlesBridge::DestroyScaleFbo() {
+    DestroyBlurResources();
     if (scale_fbo_) { glDeleteFramebuffers(1, &scale_fbo_); scale_fbo_ = 0; }
     if (scale_color_tex_) { glDeleteTextures(1, &scale_color_tex_); scale_color_tex_ = 0; }
     if (scale_depth_rb_) { glDeleteRenderbuffers(1, &scale_depth_rb_); scale_depth_rb_ = 0; }
@@ -779,7 +780,227 @@ void GlesBridge::DestroyScaleFbo() {
     if (blit_vbo_) { glDeleteBuffers(1, &blit_vbo_); blit_vbo_ = 0; }
 }
 
+void GlesBridge::DestroyBlurTargets() {
+    if (blur_tex_) { glDeleteTextures(1, &blur_tex_); blur_tex_ = 0; }
+    if (blur_fbo_) { glDeleteFramebuffers(1, &blur_fbo_); blur_fbo_ = 0; }
+    for (int i = 0; i < 3; ++i) {
+        if (blur_history_tex_[i]) glDeleteTextures(1, &blur_history_tex_[i]);
+        if (blur_history_fbo_[i]) glDeleteFramebuffers(1, &blur_history_fbo_[i]);
+        blur_history_tex_[i] = 0;
+        blur_history_fbo_[i] = 0;
+    }
+    blur_target_w_ = 0;
+    blur_target_h_ = 0;
+    blur_history_index_ = 0;
+    blur_history_count_ = 0;
+    blur_history_valid_ = false;
+}
+
+void GlesBridge::DestroyBlurResources() {
+    DestroyBlurTargets();
+    if (blur_prog_) { glDeleteProgram(blur_prog_); blur_prog_ = 0; }
+    if (blur_composite_prog_) { glDeleteProgram(blur_composite_prog_); blur_composite_prog_ = 0; }
+    blur_taps_ = 0;
+    blur_strength_ = 0.0f;
+    blur_gain_ = 0.0f;
+    blur_prog_taps_ = 0;
+    blur_loc_tex_ = blur_loc_prev_ = blur_loc_strength_ = blur_loc_gain_ = blur_loc_aspect_ = -1;
+    comp_loc_tex_ = comp_loc_blur_ = -1;
+    blur_announced_ = false;
+}
+
+void GlesBridge::CreateBlurResources() {
+    DestroyBlurTargets();
+    if (cfg_.motion_blur == MotionBlurMode::Off || !scale_fbo_) return;
+
+    switch (cfg_.motion_blur) {
+        case MotionBlurMode::Low:    blur_taps_ = 4;  blur_strength_ = 0.016f; blur_gain_ = 8.0f; break;
+        case MotionBlurMode::Medium: blur_taps_ = 8;  blur_strength_ = 0.026f; blur_gain_ = 10.0f; break;
+        case MotionBlurMode::High:   blur_taps_ = 12; blur_strength_ = 0.036f; blur_gain_ = 12.0f; break;
+        default: return;
+    }
+
+    blur_target_w_ = std::max(2, render_w_ / 4);
+    blur_target_h_ = std::max(2, render_h_ / 4);
+
+    if (blur_prog_ && blur_prog_taps_ != blur_taps_) {
+        glDeleteProgram(blur_prog_); blur_prog_ = 0;
+        glDeleteProgram(blur_composite_prog_); blur_composite_prog_ = 0;
+        blur_prog_taps_ = 0;
+    }
+
+    GLint prev_tex = 0, prev_act = 0, prev_fbo = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_act);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+
+    auto make_target = [](GLuint& tex, GLuint& fbo, int w, int h) -> bool {
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    };
+
+    bool targets_ok = make_target(blur_tex_, blur_fbo_, blur_target_w_, blur_target_h_);
+    for (int i = 0; targets_ok && i < 3; ++i) {
+        targets_ok = make_target(blur_history_tex_[i], blur_history_fbo_[i],
+                                 blur_target_w_, blur_target_h_);
+    }
+    if (!targets_ok) {
+        std::fprintf(stderr, "[GLES] Motion blur targets incomplete; disabling blur\n");
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
+        glActiveTexture(static_cast<GLenum>(prev_act));
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
+        DestroyBlurResources();
+        return;
+    }
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
+    glActiveTexture(static_cast<GLenum>(prev_act));
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
+
+    // Quarter-res radial speed blur. Motion blur is low-frequency, so the sharp
+    // full-res frame is composited back over it. The 3x3 frame-difference probe
+    // ignores uniform brightness changes (fades) and keeps static menus sharp.
+    static const char* kVs =
+        "attribute vec2 aPos;\n"
+        "varying vec2 vUv;\n"
+        "void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+    std::string fs =
+        "#define TAPS " + std::to_string(blur_taps_) + "\n"
+        "precision mediump float;\n"
+        "varying vec2 vUv;\n"
+        "uniform sampler2D uTex;\n"
+        "uniform sampler2D uPrev;\n"
+        "uniform float uStrength;\n"
+        "uniform float uGain;\n"
+        "uniform float uAspect;\n"
+        "void main() {\n"
+        "  vec3 cur = texture2D(uTex, vUv).rgb;\n"
+        "  float d = 0.0;\n"
+        "  for (int gy = 0; gy < 3; ++gy) {\n"
+        "    for (int gx = 0; gx < 3; ++gx) {\n"
+        "      vec2 p = vec2(0.25 + 0.25 * float(gx), 0.25 + 0.25 * float(gy));\n"
+        "      vec3 dc = texture2D(uTex, p).rgb - texture2D(uPrev, p).rgb;\n"
+        "      float mean = (dc.r + dc.g + dc.b) * 0.333333;\n"
+        "      d += abs(dc.r - mean) + abs(dc.g - mean) + abs(dc.b - mean);\n"
+        "    }\n"
+        "  }\n"
+        "  d *= 0.111111;\n"
+        "  vec2 dir = (vUv - vec2(0.5)) * vec2(uAspect, 1.0);\n"
+        "  float edge = smoothstep(0.08, 0.55, length(dir));\n"
+        "  float amt = clamp((d - 0.008) * uGain, 0.0, 1.0) * edge;\n"
+        "  float hud = max(1.0 - smoothstep(0.08, 0.22, vUv.y),\n"
+        "                  smoothstep(0.82, 0.94, vUv.y));\n"
+        "  amt *= 1.0 - 0.85 * hud;\n"
+        "  vec3 sum = cur;\n"
+        "  float wsum = 1.0;\n"
+        "  for (int i = 1; i < TAPS; ++i) {\n"
+        "    float t = float(i) / float(TAPS - 1);\n"
+        "    vec2 uv = clamp(vUv - dir * uStrength * amt * t, vec2(0.0), vec2(1.0));\n"
+        "    float w = 1.0 - 0.6 * t;\n"
+        "    sum += texture2D(uTex, uv).rgb * w;\n"
+        "    wsum += w;\n"
+        "  }\n"
+        "  gl_FragColor = vec4(sum / wsum, amt);\n"
+        "}\n";
+    static const char* kCompositeFs =
+        "precision mediump float;\n"
+        "varying vec2 vUv;\n"
+        "uniform sampler2D uTex;\n"
+        "uniform sampler2D uBlur;\n"
+        "void main() {\n"
+        "  vec3 sharp = texture2D(uTex, vUv).rgb;\n"
+        "  vec4 blurred = texture2D(uBlur, vUv);\n"
+        "  gl_FragColor = vec4(mix(sharp, blurred.rgb, blurred.a), 1.0);\n"
+        "}\n";
+
+    if (!blur_prog_ || !blur_composite_prog_) {
+    if (blur_prog_) { glDeleteProgram(blur_prog_); blur_prog_ = 0; }
+    if (blur_composite_prog_) { glDeleteProgram(blur_composite_prog_); blur_composite_prog_ = 0; }
+    GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vs, 1, &kVs, nullptr);
+    glCompileShader(vs);
+    const char* fs_ptr = fs.c_str();
+    GLuint sh = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(sh, 1, &fs_ptr, nullptr);
+    glCompileShader(sh);
+    const char* comp_ptr = kCompositeFs;
+    GLuint comp_sh = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(comp_sh, 1, &comp_ptr, nullptr);
+    glCompileShader(comp_sh);
+
+    auto shader_ok = [](GLuint shader) -> bool {
+        GLint ok = 0;
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[512]{};
+            glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+            std::fprintf(stderr, "[GLES] Motion blur shader failed; disabling blur: %s\n", log);
+        }
+        return ok != 0;
+    };
+    if (!shader_ok(vs) || !shader_ok(sh) || !shader_ok(comp_sh)) {
+        glDeleteShader(vs);
+        glDeleteShader(sh);
+        glDeleteShader(comp_sh);
+        DestroyBlurResources();
+        return;
+    }
+
+    auto link = [](GLuint vsrc, GLuint fsrc) -> GLuint {
+        GLuint prog = glCreateProgram();
+        glAttachShader(prog, vsrc);
+        glAttachShader(prog, fsrc);
+        glBindAttribLocation(prog, 0, "aPos");
+        glLinkProgram(prog);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[512]{};
+            glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+            std::fprintf(stderr, "[GLES] Motion blur program failed; disabling blur: %s\n", log);
+            glDeleteProgram(prog);
+            return 0;
+        }
+        return prog;
+    };
+    blur_prog_ = link(vs, sh);
+    blur_composite_prog_ = link(vs, comp_sh);
+    glDeleteShader(vs);
+    glDeleteShader(sh);
+    glDeleteShader(comp_sh);
+    if (!blur_prog_ || !blur_composite_prog_) {
+        DestroyBlurResources();
+        return;
+    }
+    blur_prog_taps_ = blur_taps_;
+    blur_loc_tex_ = glGetUniformLocation(blur_prog_, "uTex");
+    blur_loc_prev_ = glGetUniformLocation(blur_prog_, "uPrev");
+    blur_loc_strength_ = glGetUniformLocation(blur_prog_, "uStrength");
+    blur_loc_gain_ = glGetUniformLocation(blur_prog_, "uGain");
+    blur_loc_aspect_ = glGetUniformLocation(blur_prog_, "uAspect");
+    comp_loc_tex_ = glGetUniformLocation(blur_composite_prog_, "uTex");
+    comp_loc_blur_ = glGetUniformLocation(blur_composite_prog_, "uBlur");
+    }
+
+    if (!blur_announced_) {
+        std::fprintf(stdout, "[GLES] Motion blur: %s (%d taps, strength %.3f, target=%dx%d)\n",
+                     MotionBlurToString(cfg_.motion_blur), blur_taps_, blur_strength_,
+                     blur_target_w_, blur_target_h_);
+        blur_announced_ = true;
+    }
+}
+
 void GlesBridge::RebuildScaleFbo() {
+    DestroyBlurTargets();
     if (scale_fbo_) {
         glDeleteFramebuffers(1, &scale_fbo_); scale_fbo_ = 0;
         glDeleteTextures(1, &scale_color_tex_); scale_color_tex_ = 0;
@@ -836,6 +1057,7 @@ void GlesBridge::RebuildScaleFbo() {
         glAttachShader(blit_prog_, fs);
         glBindAttribLocation(blit_prog_, 0, "aPos");
         glLinkProgram(blit_prog_);
+        blit_loc_tex_ = glGetUniformLocation(blit_prog_, "uTex");
         glDeleteShader(vs);
         glDeleteShader(fs);
 
@@ -846,6 +1068,10 @@ void GlesBridge::RebuildScaleFbo() {
         glBindBuffer(GL_ARRAY_BUFFER, blit_vbo_);
         glBufferData(GL_ARRAY_BUFFER, sizeof(kQuad), kQuad, GL_STATIC_DRAW);
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_buf));
+    }
+
+    if (scale_fbo_) {
+        CreateBlurResources();
     }
 
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
@@ -902,7 +1128,7 @@ void GlesBridge::BlitScaleFboToBackbuffer() {
         if (prev_vao != 0) fn_bind_vao(0);
     }
 
-    GLint prev_fbo = 0, prev_prog = 0, prev_tex = 0, prev_act = 0, prev_abuf = 0;
+    GLint prev_fbo = 0, prev_prog = 0, prev_tex = 0, prev_tex1 = 0, prev_act = 0, prev_abuf = 0;
     GLint prev_vp[4] = {};
     GLfloat prev_clear[4] = {};
     GLint prev_va0_enabled = 0, prev_va0_size = 4, prev_va0_type = GL_FLOAT;
@@ -929,6 +1155,8 @@ void GlesBridge::BlitScaleFboToBackbuffer() {
     glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &prev_va0_buf);
     glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &prev_va0_ptr);
 
+    glActiveTexture(GL_TEXTURE1);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex1);
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
 
@@ -951,13 +1179,46 @@ void GlesBridge::BlitScaleFboToBackbuffer() {
     }
     glViewport(vx, vy, vw, vh);
 
-    glUseProgram(blit_prog_);
-    glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
-    glUniform1i(glGetUniformLocation(blit_prog_, "uTex"), 0);
+    const bool use_blur = blur_prog_ != 0 && blur_composite_prog_ != 0 &&
+                          blur_history_valid_ && blur_history_tex_[blur_history_index_] != 0;
     glBindBuffer(GL_ARRAY_BUFFER, blit_vbo_);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (use_blur) {
+        // 1. Radial blur into the quarter-res target, writing strength into alpha.
+        glBindFramebuffer(GL_FRAMEBUFFER, blur_fbo_);
+        glViewport(0, 0, blur_target_w_, blur_target_h_);
+        glUseProgram(blur_prog_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
+        glUniform1i(blur_loc_tex_, 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, blur_history_tex_[blur_history_index_]);
+        glUniform1i(blur_loc_prev_, 1);
+        glUniform1f(blur_loc_strength_, blur_strength_);
+        glUniform1f(blur_loc_gain_, blur_gain_);
+        glUniform1f(blur_loc_aspect_,
+                    static_cast<float>(render_w_) / static_cast<float>(std::max(1, render_h_)));
+        glActiveTexture(GL_TEXTURE0);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        // 2. Composite the blurred edges over the sharp full-res frame.
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(vx, vy, vw, vh);
+        glUseProgram(blur_composite_prog_);
+        glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
+        glUniform1i(comp_loc_tex_, 0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, blur_tex_);
+        glUniform1i(comp_loc_blur_, 1);
+        glActiveTexture(GL_TEXTURE0);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    } else {
+        glUseProgram(blit_prog_);
+        glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
+        glUniform1i(blit_loc_tex_, 0);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
 
     // Restore Vertex Attrib 0, VAO, and GL state
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_va0_buf));
@@ -967,6 +1228,9 @@ void GlesBridge::BlitScaleFboToBackbuffer() {
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_abuf));
     if (fn_bind_vao && prev_vao != 0) fn_bind_vao(static_cast<GLuint>(prev_vao));
 
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex1));
+    glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
     glActiveTexture(static_cast<GLenum>(prev_act));
     glUseProgram(static_cast<GLuint>(prev_prog));
@@ -1005,12 +1269,13 @@ bool GlesBridge::Resize(int window_w, int window_h) {
     int new_rw = std::max(2, static_cast<int>(std::lround(window_w_ * scale)) & ~1);
     int new_rh = std::max(2, static_cast<int>(std::lround(window_h_ * scale)) & ~1);
     bool changed = (new_rw != render_w_ || new_rh != render_h_);
+    if (!changed) return false;
     render_w_ = new_rw;
     render_h_ = new_rh;
-    if (std::fabs(scale - 1.0f) >= 0.01f && context_) {
+    if ((std::fabs(scale - 1.0f) >= 0.01f || MotionBlurEnabled()) && context_) {
         RebuildScaleFbo();
     }
-    return changed;
+    return true;
 }
 
 void GlesBridge::SetVsync(bool enabled) {
@@ -1020,10 +1285,94 @@ void GlesBridge::SetVsync(bool enabled) {
     }
 }
 
+void GlesBridge::CaptureBlurHistory() {
+    if (!blur_prog_ || !blur_history_fbo_[blur_history_index_] || !blit_prog_ ||
+        !blit_vbo_ || !scale_fbo_) return;
+
+    // Downsample the sharp frame into the quarter-res history texture. This replaces
+    // a full-res glCopyTexSubImage2D, which stalls the ANGLE/Metal pipeline.
+    GLint prev_fbo = 0, prev_prog = 0, prev_tex = 0, prev_act = 0, prev_abuf = 0;
+    GLint prev_vp[4] = {};
+    GLint prev_va0_enabled = 0, prev_va0_size = 4, prev_va0_type = GL_FLOAT;
+    GLint prev_va0_norm = 0, prev_va0_stride = 0, prev_va0_buf = 0;
+    void* prev_va0_ptr = nullptr;
+    GLboolean prev_cmask[4] = {1, 1, 1, 1};
+    GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLboolean prev_stencil = glIsEnabled(GL_STENCIL_TEST);
+    GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
+    GLboolean prev_blend = glIsEnabled(GL_BLEND);
+    GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_act);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_abuf);
+    glGetIntegerv(GL_VIEWPORT, prev_vp);
+    glGetBooleanv(GL_COLOR_WRITEMASK, prev_cmask);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &prev_va0_enabled);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &prev_va0_size);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &prev_va0_type);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &prev_va0_norm);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &prev_va0_stride);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &prev_va0_buf);
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &prev_va0_ptr);
+
+    static auto fn_bind_vao = reinterpret_cast<PFNGLBINDVERTEXARRAYOESPROC>(
+        eglGetProcAddress("glBindVertexArrayOES"));
+    GLint prev_vao = 0;
+    if (fn_bind_vao) {
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING_OES, &prev_vao);
+        if (prev_vao != 0) fn_bind_vao(0);
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, blur_history_fbo_[blur_history_index_]);
+    glViewport(0, 0, blur_target_w_, blur_target_h_);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glUseProgram(blit_prog_);
+    glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
+    glUniform1i(blit_loc_tex_, 0);
+    glBindBuffer(GL_ARRAY_BUFFER, blit_vbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_va0_buf));
+    glVertexAttribPointer(0, prev_va0_size, static_cast<GLenum>(prev_va0_type),
+                          static_cast<GLboolean>(prev_va0_norm), prev_va0_stride, prev_va0_ptr);
+    if (!prev_va0_enabled) glDisableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_abuf));
+    if (fn_bind_vao && prev_vao != 0) fn_bind_vao(static_cast<GLuint>(prev_vao));
+
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
+    glActiveTexture(static_cast<GLenum>(prev_act));
+    glUseProgram(static_cast<GLuint>(prev_prog));
+    glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+    glColorMask(prev_cmask[0], prev_cmask[1], prev_cmask[2], prev_cmask[3]);
+    if (prev_scissor) glEnable(GL_SCISSOR_TEST);
+    if (prev_stencil) glEnable(GL_STENCIL_TEST);
+    if (prev_depth) glEnable(GL_DEPTH_TEST);
+    if (prev_blend) glEnable(GL_BLEND);
+    if (prev_cull) glEnable(GL_CULL_FACE);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
+    if (++blur_history_count_ >= 3) blur_history_valid_ = true;
+    blur_history_index_ = (blur_history_index_ + 1) % 3;
+}
+
 void GlesBridge::SwapBuffers() {
     if (!display_ || !surface_) return;
     if (scale_fbo_) {
         BlitScaleFboToBackbuffer();
+        // Capture every frame into a three-deep ring. The blur samples the
+        // target three frames old, so the gate window is stable (no 1-in-3 pulse)
+        // and at 100+ FPS there is enough motion to measure.
+        CaptureBlurHistory();
     }
     eglSwapBuffers(static_cast<EGLDisplay>(display_), static_cast<EGLSurface>(surface_));
     ++swap_count_;

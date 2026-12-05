@@ -626,12 +626,18 @@ void TestConfigQualityVerboseAndDistTools() {
             "body": "Line 1\r\n- Fix A\r\n- Fix \"B\"",
             "assets": [
                 {"name": "checksums.txt", "size": 128, "browser_download_url": "https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases/download/v1.2.0/checksums.txt"},
-                {"name": "RealRacing3-PC-Port.zip", "size": 7458423, "browser_download_url": "https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases/download/v1.2.0/RealRacing3-PC-Port.zip"}
+                {"name": "RealRacing3-PC-Port.zip", "size": 7458423, "browser_download_url": "https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases/download/v1.2.0/RealRacing3-PC-Port.zip"},
+                {"name": "RealRacing3-macOS-v1.2.0.dmg", "size": 9000000, "browser_download_url": "https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases/download/v1.2.0/RealRacing3-macOS-v1.2.0.dmg"}
             ]
         })";
         ReleaseInfo rel = ParseLatestReleaseJson(sample_json, "1.1.0");
         CHECK(rel.ok && rel.update_available);
-        CHECK(rel.latest_version == "1.2.0" && rel.asset_name == "RealRacing3-PC-Port.zip" && rel.asset_size == 7458423);
+        CHECK(rel.latest_version == "1.2.0");
+#ifdef __APPLE__
+        CHECK(rel.asset_name == "RealRacing3-macOS-v1.2.0.dmg" && rel.asset_size == 9000000);
+#else
+        CHECK(rel.asset_name == "RealRacing3-PC-Port.zip" && rel.asset_size == 7458423);
+#endif
         CHECK(rel.release_notes.find("Fix \"B\"") != std::string::npos);
 
         ReleaseInfo same = ParseLatestReleaseJson(sample_json, "1.2.0");
@@ -658,11 +664,16 @@ void TestConfigQualityVerboseAndDistTools() {
         uc.auto_install_updates = true;
         uc.skipped_update_version = "1.1.0";
         uc.online_mode = true;
+        uc.motion_blur = MotionBlurMode::High;
         const fs::path uini = tmp / "upd_cfg.ini";
         CHECK(SaveConfig(uini, uc));
         PcConfig uc2 = LoadConfig(uini);
         CHECK(uc2.auto_check_updates && uc2.auto_install_updates &&
               uc2.skipped_update_version == "1.1.0" && uc2.online_mode);
+        CHECK(uc2.motion_blur == MotionBlurMode::High);
+        CHECK(ParseMotionBlur("mid", MotionBlurMode::Off) == MotionBlurMode::Medium);
+        CHECK(ParseMotionBlur("HIGH", MotionBlurMode::Off) == MotionBlurMode::High);
+        CHECK(ParseMotionBlur("0", MotionBlurMode::High) == MotionBlurMode::Off);
 
         // Verify patched Project Resurrection APK (rr3-b62.apk) is recognized as compatible v14.0.1!
         const fs::path prr_apk = R"(d:\Real Racing 3\rr3-b62.apk)";

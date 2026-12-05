@@ -1,5 +1,14 @@
-Real Racing 3 — Apple Silicon macOS port, v1.1.2
+Real Racing 3 — Apple Silicon macOS port, v1.2.0
 ===============================================
+
+WHAT'S NEW IN 1.2.0
+-------------------
+* Motion blur in the launcher: Off / Low / Medium / High. It applies while the
+  camera is moving; static menus and fades stay sharp.
+* The launcher checks GitHub at startup and offers a Download / Later / Skip This
+  Version prompt when a newer DMG exists. Set auto_check_updates=false in the
+  config to turn that check off.
+
 
 GAME FILES REQUIRED
 -------------------

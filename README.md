@@ -28,7 +28,7 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.1.2.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.2.0.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** (Project Resurrection's build — the launcher's **Get game files…** button has both
@@ -83,7 +83,8 @@ system* around it instead:
   Firemint Java shim (`Activity`, `Bitmap`, `Canvas`, `GlyphVector`, `SharedPreferences`, …)
   and the asset/VFS layer that unpacks the APK's resources.
 * **Graphics** — ANGLE's **Metal** backend behind EGL 1.5 / GLES 2–3, with dynamic resize,
-  supersampled FBOs, render scale, MSAA and anisotropic filtering.
+  supersampled FBOs, render scale, MSAA, anisotropic filtering and optional motion blur
+  (Off / Low / Medium / High in the launcher).
 * **Text** — **CoreText** behind a DirectWrite-shaped API. Menu labels, HUD numbers and
   multi-line paragraph text all lay out and blit correctly.
 * **Audio** — OpenSL ES implemented on **CoreAudio** through SDL2 (24 kHz stereo).
@@ -91,6 +92,7 @@ system* around it instead:
 * **Launcher** — a small **AppKit** window for picking files, display/graphics options, and
   importing or exporting saves (`character.2.dat`). Its **Get game files…** button opens the
   APK and data-pack download pages in your browser, so you do not have to hunt for the links.
+  It also checks GitHub at startup and offers the new `.dmg` when a release is newer.
 
 Dynarmic and the shims all come from the original Windows port (see *Credits*); the Metal,
 CoreText, CoreAudio, AppKit and POSIX layers are what this repository adds. `port/README_MAC.md`
