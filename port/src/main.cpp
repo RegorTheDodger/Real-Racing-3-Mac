@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -186,6 +187,11 @@ struct TimedKey  { double start_sec = 0.0; double end_sec = 0.0; SDL_Keycode key
 
 } // namespace
 
+namespace {
+volatile std::sig_atomic_t g_terminate_requested = 0;
+void HandleTerminateSignal(int) { g_terminate_requested = 1; }
+} // namespace
+
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
@@ -346,6 +352,12 @@ int main(int argc, char** argv) {
     // Version profiles, work_bins and userdata all live next to the config, not
     // inside the .app bundle (which may sit in read-only /Applications).
     setenv("RR3_PORT_BASE_DIR", config_path.parent_path().string().c_str(), 1);
+#if !defined(_WIN32)
+    // The launcher asks a running game to quit with SIGTERM; exit the frame loop
+    // normally so saves and shutdown run instead of being killed outright.
+    std::signal(SIGTERM, HandleTerminateSignal);
+    std::signal(SIGINT, HandleTerminateSignal);
+#endif
 #endif
 
     PcConfig cfg = LoadConfig(config_path);
@@ -1088,7 +1100,7 @@ int main(int argc, char** argv) {
         SDL_SetRelativeMouseMode(input.IsMouseSteeringActive() ? SDL_TRUE : SDL_FALSE);
     };
 
-    while (running && !firemint.ShouldExit()) {
+    while (running && !firemint.ShouldExit() && !g_terminate_requested) {
         auto frame_start = std::chrono::steady_clock::now();
         double dt_sec = std::chrono::duration<double>(frame_start - last_frame_t).count();
         double elapsed_total = std::chrono::duration<double>(frame_start - run_start).count();

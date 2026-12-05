@@ -1,4 +1,4 @@
-Real Racing 3 — Apple Silicon macOS port, v1.4.1
+Real Racing 3 — Apple Silicon macOS port, v1.2.1
 ===============================================
 
 This macOS port is built on PythonnXD's Real Racing 3 PC port:
@@ -6,8 +6,14 @@ This macOS port is built on PythonnXD's Real Racing 3 PC port:
 
 v1.4.1 brings the macOS build up to date with every upstream release through v1.4.0.
 
-WHAT'S NEW IN 1.4.1
+WHAT'S NEW IN 1.2.1
 -------------------
+* The launcher stays open while you play. Play starts the game in its own process
+  and the footer's Quit Game button stops it; the launcher returns when the game
+  exits, ready to play again or change settings.
+* (1.2) Fixed the blank launcher window; the content now renders and scrolls under
+  the fixed footer.
+* (1.2) Motion blur is temporarily disabled (roadmap; see below).
 * Game version profiles: keep several RR3 builds side by side. Each profile has its
   own extracted libraries, APK path, data folder and saves. New… / Open / Delete are
   in the launcher, and the profile dropdown switches between them.

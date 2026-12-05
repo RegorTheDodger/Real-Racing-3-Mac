@@ -42,7 +42,8 @@ original author in the launcher's About panel.
 
      ./check_rr3_data.sh <your.apk> <your data .zip or com.ea.games.r3_row folder>
 
-3. Press LAUNCH. No account, no online services required.
+3. Press LAUNCH. The launcher stays open while the game runs; use **Quit Game** in
+   the footer to stop it, and the launcher comes back when the game exits.
 
    The launcher also handles game version profiles, dual key bindings, mouse and
    gamepad tuning, Discord Rich Presence and save import/export. Motion blur is temporarily

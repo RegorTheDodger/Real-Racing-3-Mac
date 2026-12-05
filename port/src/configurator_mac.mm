@@ -18,6 +18,8 @@
 #include "updater.h"
 
 #include <mach-o/dyld.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -152,8 +154,7 @@ static std::filesystem::path ExecutableDir() {
 // ---------------------------------------------------------------------------
 // Launcher window
 // ---------------------------------------------------------------------------
-@interface Rr3MacLauncher : NSObject <NSWindowDelegate>
-@property(nonatomic, assign) BOOL playPressed;
+@interface Rr3MacLauncher : NSObject <NSWindowDelegate, NSApplicationDelegate>
 @end
 
 // Primary/secondary keyboard bindings exposed in the Controls section.
@@ -222,6 +223,9 @@ static std::string PopupKey(NSPopUpButton* popup) {
     NSSlider* _mouseSensSlider;
     NSButton* _wheelScrollCheck;
     NSButton* _autoUpdateCheck;
+    NSButton* _playButton;
+    NSButton* _quitGameButton;
+    NSTask* _gameTask;
     NSMutableArray<NSView*>* _layoutRoots;
     BOOL _launcherDone;
     PcConfig _cfg;
@@ -232,7 +236,6 @@ static std::string PopupKey(NSPopUpButton* popup) {
     if ((self = [super init])) {
         _cfg = cfg;
         _opts = opts;
-        _playPressed = NO;
     }
     return self;
 }
@@ -862,11 +865,19 @@ static std::string PopupKey(NSPopUpButton* popup) {
     quit.bezelStyle = NSBezelStyleRounded;
     [footer addSubview:quit];
 
+    NSButton* quitGame = [NSButton buttonWithTitle:@"Quit Game" target:self action:@selector(quitGameTapped:)];
+    quitGame.frame = NSMakeRect(kMargin + kContentWidth - 90 - 12 - 120 - 12 - 120, 10, 120, 32);
+    quitGame.bezelStyle = NSBezelStyleRounded;
+    quitGame.hidden = YES;
+    [footer addSubview:quitGame];
+    _quitGameButton = quitGame;
+
     NSButton* play = [NSButton buttonWithTitle:@"Play" target:self action:@selector(playTapped:)];
     play.frame = NSMakeRect(kMargin + kContentWidth - 90 - 12 - 120, 10, 120, 32);
     play.bezelStyle = NSBezelStyleRounded;
     play.keyEquivalent = @"\r";
     [footer addSubview:play];
+    _playButton = play;
 
     [self addText:[NSString stringWithFormat:@"v%s", kPortVersion]
              font:[NSFont systemFontOfSize:11.0]
@@ -878,6 +889,11 @@ static std::string PopupKey(NSPopUpButton* popup) {
 }
 
 - (void)refreshStatus {
+    if (_gameTask.isRunning) {
+        _status.stringValue = @"Game is running. Click Quit Game in the footer to stop it.";
+        _status.textColor = [NSColor systemGreenColor];
+        return;
+    }
     GameDataStatus st = CheckGameDataStatus(_cfg);
     NSMutableString* text = [NSMutableString string];
     if (st.is_arm32) {
@@ -1195,14 +1211,81 @@ static std::string PopupKey(NSPopUpButton* popup) {
         SaveVersionProfileMeta([self versionBaseDir], _cfg.active_version, _cfg);
     }
     SaveConfig(_opts.config_path, _cfg);
-    _playPressed = YES;
-    _launcherDone = YES;
-    [NSApp stopModalWithCode:1];
+    [self startGameProcess];
+}
+
+// The game runs as a child process so this window stays alive and responsive.
+// That also gives the footer a real Quit Game control instead of closing the
+// whole app as soon as the game starts.
+- (void)startGameProcess {
+    if (_gameTask.isRunning) return;
+
+    NSString* exe = [[NSBundle mainBundle] executablePath];
+    if (exe.length == 0) exe = [[[NSProcessInfo processInfo] arguments] firstObject];
+    if (exe.length == 0) {
+        [self alert:@"Could not find the game executable." title:@"Launch failed"];
+        return;
+    }
+
+    NSTask* task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:exe];
+    task.arguments = @[ @"--play", @"--config", ToNSString(_opts.config_path) ];
+    __weak Rr3MacLauncher* weakSelf = self;
+    task.terminationHandler = ^(NSTask* finished) {
+      dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf gameEnded:finished]; });
+    };
+
+    NSError* error = nil;
+    if (![task launchAndReturnError:&error]) {
+        [self alert:[NSString stringWithFormat:@"Could not start the game: %@", error.localizedDescription]
+              title:@"Launch failed"];
+        return;
+    }
+
+    _gameTask = task;
+    _playButton.enabled = NO;
+    _quitGameButton.enabled = YES;
+    _quitGameButton.hidden = NO;
+    [self refreshStatus];
+}
+
+- (void)quitGameTapped:(id)sender {
+    if (!_gameTask.isRunning) return;
+    _quitGameButton.enabled = NO;
+    _status.stringValue = @"Stopping the game…";
+    NSTask* task = _gameTask;
+    [task terminate]; // SIGTERM; SDL turns this into a normal quit when it can
+    __weak Rr3MacLauncher* weakSelf = self;
+    // A game stuck mid-boot can ignore SIGTERM. Do not leave an unkillable
+    // window behind the launcher: force it down after a short grace period.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                     if (task.isRunning) {
+                         std::printf("[play] game ignored SIGTERM; sending SIGKILL\n");
+                         kill(task.processIdentifier, SIGKILL);
+                     }
+                     (void)weakSelf;
+                   });
+}
+
+- (void)gameEnded:(NSTask*)finished {
+    (void)finished;
+    _gameTask = nil;
+    _playButton.enabled = YES;
+    _quitGameButton.hidden = YES;
+    _quitGameButton.enabled = YES;
+    [self refreshStatus];
+    [NSApp activateIgnoringOtherApps:YES];
+    [_window makeKeyAndOrderFront:nil];
+}
+
+- (void)applicationWillTerminate:(NSNotification*)notification {
+    (void)notification;
+    if (_gameTask.isRunning) [_gameTask terminate];
 }
 
 - (void)quitTapped:(id)sender {
-    _playPressed = NO;
-    _launcherDone = YES;
+    if (_gameTask.isRunning) [_gameTask terminate];
     [NSApp stopModalWithCode:0];
 }
 
@@ -1211,8 +1294,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
 // bring back. Quitting means the app icon simply starts a fresh launcher, which
 // re-reads the saved APK, data folder and display settings.
 - (BOOL)windowShouldClose:(NSWindow*)sender {
-    _playPressed = NO;
-    _launcherDone = YES;
+    if (_gameTask.isRunning) [_gameTask terminate];
     [NSApp stopModalWithCode:0];
     [NSApp terminate:nil];
     return YES;
@@ -1264,6 +1346,31 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [NSApp activateIgnoringOtherApps:YES];
     [self checkForLauncherUpdate];
 
+    // Process handoff check: Play must spawn the game without closing the
+    // launcher, and Quit Game must stop that child process.
+    if (std::getenv("RR3_LAUNCHER_PLAY_CHECK")) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+                         [self playTapped:nil];
+                         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                                        dispatch_get_main_queue(), ^{
+                                          const BOOL running = _gameTask.isRunning;
+                                          std::printf("[play] running=%d quit-game-visible=%d\n",
+                                                      running ? 1 : 0, _quitGameButton.hidden ? 0 : 1);
+                                          [self quitGameTapped:nil];
+                                          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(9.0 * NSEC_PER_SEC)),
+                                                         dispatch_get_main_queue(), ^{
+                                                           const BOOL still_running = _gameTask.isRunning;
+                                                           std::printf("[play] running-after-quit=%d\n",
+                                                                       still_running ? 1 : 0);
+                                                           if (still_running) [_gameTask terminate];
+                                                           std::fflush(stdout);
+                                                           std::exit((running && !still_running) ? 0 : 1);
+                                                         });
+                                        });
+                       });
+    }
+
     // Red-X check: pressing close must quit the whole app, so that the app icon
     // starts a visible launcher instead of activating a windowless process.
     // If the process is still alive after the close, the watchdog fails the run.
@@ -1283,13 +1390,13 @@ static std::string PopupKey(NSPopUpButton* popup) {
                        });
     }
 
+    [NSApp setDelegate:self];
     [NSApp runModalForWindow:_window];
     [_window orderOut:nil];
 
-    if (_playPressed) {
-        *outCfg = _cfg;
-        return YES;
-    }
+    // Play launches the game as a child process; closing the launcher ends the
+    // app, so the main process never starts a second copy of the game itself.
+    (void)outCfg;
     return NO;
 }
 
