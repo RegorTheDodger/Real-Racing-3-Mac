@@ -91,9 +91,13 @@ void* Rr3GetRenderLayerForSDLWindow(SDL_Window* win) {
 // The window background is painted by the root view only, so a section interior
 // keeps the box's own fill instead of covering it.
 - (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
     if (!self.paintsBackground) return;
     [[NSColor windowBackgroundColor] setFill];
-    NSRectFill(dirtyRect);
+    // Fill our own bounds only. AppKit can hand a flipped view a dirty rect in
+    // the enclosing view's coordinates; filling that painted over every sibling
+    // below us (the entire launcher content).
+    NSRectFill(self.bounds);
 }
 @end
 
@@ -1226,7 +1230,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
 // Render the launcher window's own view hierarchy to a PNG without showing it on
 // screen: cacheDisplay draws every subview (PDF rendering skips most controls).
 - (BOOL)writeSnapshot:(NSString*)path {
-    NSView* view = _layoutRoots.firstObject ?: _window.contentView;
+    NSView* view = _window.contentView;
     // Layer-backed (glass) controls only draw once the window has a backing store.
     // Park it far off-screen so nothing ever appears on the user's display.
     [_window setFrameOrigin:NSMakePoint(-30000, -30000)];
