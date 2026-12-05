@@ -17,7 +17,7 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
 
-## What's new in v1.4.2
+## What's new in v1.2
 
 This release catches the macOS port up with **every upstream release since v1.1**, through
 **[PythonnXD's v1.4.0](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases)**. The
@@ -60,7 +60,7 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.4.2.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.2.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** — the **Get game files…** button has both download links, and the port

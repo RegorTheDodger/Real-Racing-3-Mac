@@ -3,7 +3,7 @@
 #include <filesystem>
 #include <string>
 
-inline constexpr const char* kPortVersion = "1.4.2";
+inline constexpr const char* kPortVersion = "1.2";
 
 // The update check follows the releases of the fork that built this binary. The Windows
 // upstream keeps its own slug; the macOS build overrides this in AppleSilicon.cmake.
