@@ -48,11 +48,12 @@ endif()
 
 find_package(CURL REQUIRED)
 
-# ---- Dynarmic (A64 -> AArch64 host JIT) ----
+# ---- Dynarmic (A32 + A64 -> AArch64 host JIT) ----
+# A32 is what runs 32-bit armeabi-v7a APKs (RR3 v3.6.0 and older), added upstream in v1.4.0.
 set(BOOST_ROOT "${RR3_TP}/boost" CACHE PATH "" FORCE)
 set(Boost_INCLUDE_DIR "${RR3_TP}/boost" CACHE PATH "" FORCE)
 set(Boost_NO_SYSTEM_PATHS ON CACHE BOOL "" FORCE)
-set(DYNARMIC_FRONTENDS "A64" CACHE STRING "" FORCE)
+set(DYNARMIC_FRONTENDS "A32;A64" CACHE STRING "" FORCE)
 set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
 set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
 set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
@@ -118,6 +119,7 @@ target_link_libraries(rr3_platform PUBLIC
 # ---- Core config + distribution tools + updater ----
 add_library(rr3_config_lib STATIC
     src/config.cpp
+    src/discord_rpc.cpp
     src/dist_tools.cpp
     src/updater.cpp
 )

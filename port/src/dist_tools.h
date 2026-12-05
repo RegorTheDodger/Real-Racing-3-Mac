@@ -46,6 +46,16 @@ const char* DepotGuiTierToDirName(DepotGuiTier tier);
 DepotProfile DetectDepotProfile(const std::filesystem::path& readonly_files_dir,
                                 const std::filesystem::path& userdata_dir);
 
+// Returns true when the given GUI resolution tier is genuinely installed (not just a few leftover files
+// next to a much larger primary tier pack).
+bool IsDepotGuiTierInstalled(const DepotProfile& profile, DepotGuiTier tier);
+
+// Computes the initial onViewChangedJNI dimensions so RR3's startup asset check matches an installed
+// GUI tier instead of triggering a false download when render_scale changes (e.g. 150% -> 100%).
+// Returns true when post-boot promotion back to render_w x render_h is needed at frame 12.
+bool ComputeBootGuiView(int render_w, int render_h, const DepotProfile& profile,
+                        int& out_boot_w, int& out_boot_h);
+
 // Ensures Android's unpacked APK resources (res/xR.zip -> apk/res/) exist in readonly_files_dir or userdata_dir.
 // Never writes to readonly_files_dir; extracts to userdata_dir/apk/ if missing.
 bool EnsureApkResExtracted(const std::filesystem::path& apk_path,
@@ -53,30 +63,115 @@ bool EnsureApkResExtracted(const std::filesystem::path& apk_path,
                            const std::filesystem::path& userdata_dir,
                            std::string& out_status);
 
+// Clears stale userdata/.depot cache files when the user switches to a different readonly data folder
+// or RR3 build (never touches userdata/doc saves, and preserves userdata/.depot when no readonly .depot exists).
+bool EnsureDepotOverlayConsistent(const std::filesystem::path& readonly_files_dir,
+                                  const std::filesystem::path& userdata_dir,
+                                  std::string& out_status);
+
+// Deletes the runtime userdata and work_bins folders safely (refuses to touch readonly_files_dir or root paths).
+bool ClearPortRuntimeFolders(const std::filesystem::path& userdata_dir,
+                             const std::filesystem::path& work_bins_dir,
+                             const std::filesystem::path& readonly_files_dir,
+                             std::string& out_status);
+
 struct GameDataStatus {
     bool has_libs = false;
+    bool is_arm32 = false;
     bool hash_matches = false;
     bool is_patched_14_0_1 = false;
+    bool is_project_resurrection = false;
     bool has_depot = false;
     bool has_save_data = false;
     size_t save_file_count = 0;
     DepotProfile depot_profile{};
     std::string rr3_sha256;
     std::string summary;
+
+    bool CanLaunch() const { return has_libs && (has_depot || is_project_resurrection); }
 };
 
 // Returns true if path is a stock OR binary-patched RR3 v14.0.1 libRealRacing3.so
 // (matching exact v14.0.1 ELF layout and all 5 PC patch instruction signatures, e.g. Project Resurrection).
 bool IsCompatibleRr3_14_0_1So(const std::filesystem::path& so_path);
 
+// Version-independent detection of Project Resurrection builds via embedded strings in libRealRacing3.so.
+bool IsProjectResurrectionSo(const std::filesystem::path& so_path);
+
+struct ApkManifestInfo {
+    std::string version_name;
+    std::string package_name;
+};
+
+// Reads AndroidManifest.xml (binary AXML) inside an APK to extract android:versionName and package.
+ApkManifestInfo DetectApkManifestInfo(const std::filesystem::path& apk_path);
+
+// Detects the installed RR3 game version (e.g. "7.6.0", "14.0.1") from the APK manifest,
+// active version folder name, or filename fallback.
+std::string DetectInstalledGameVersion(const PcConfig& cfg);
+
+// Sanitizes a string into a single folder name for versions/<id>/.
+std::string SanitizeVersionProfileId(const std::string& raw);
+
+// Builds a folder name from the APK and extracted binary (e.g. "Project-Resurrection", "RR3-v14.0.1", "RR3-v7.6.0").
+std::string SuggestVersionProfileId(const std::filesystem::path& apk_path,
+                                    const std::filesystem::path& extracted_so_path);
+
+struct VersionProfileInfo {
+    std::string id;           // Folder name under versions/, or "" for legacy root
+    std::string display_name; // Dropdown label
+    std::filesystem::path root_dir;
+    std::filesystem::path userdata_dir;
+    std::filesystem::path work_bins_dir;
+    std::string apk_path;
+    std::string readonly_files_dir;
+    bool online_mode = false;
+    bool is_legacy = false;
+    bool has_libs = false;
+};
+
+// Lists version folders under <base_dir>/versions/* and the legacy root if present.
+std::vector<VersionProfileInfo> ListVersionProfiles(const std::filesystem::path& base_dir);
+
+// Writes apk_path, readonly_files_dir, and online_mode into the profile's profile.ini.
+bool SaveVersionProfileMeta(const std::filesystem::path& base_dir,
+                            const std::string& profile_id,
+                            const PcConfig& cfg);
+
+// Switches cfg to profile_id ("" = legacy root) and loads saved profile metadata.
+bool LoadVersionProfileMeta(const std::filesystem::path& base_dir,
+                            const std::string& profile_id,
+                            PcConfig& cfg);
+
+// Creates a new empty version folder under versions/<id>/ and switches cfg to it.
+bool CreateVersionProfile(const std::filesystem::path& base_dir,
+                          const std::string& raw_name,
+                          PcConfig& cfg,
+                          std::string& out_profile_id,
+                          std::string& out_status);
+
+// Deletes one version folder, or legacy userdata and work_bins when profile_id is empty.
+bool DeleteVersionProfile(const std::filesystem::path& base_dir,
+                          const std::string& profile_id,
+                          const std::filesystem::path& readonly_files_dir,
+                          std::string& out_status);
+
+// Extracts an APK into the active empty/matching version folder (or a new auto-named folder under versions/)
+// without modifying any other version's saved metadata.
+bool ExtractApkToVersionProfile(const std::filesystem::path& apk_path,
+                                const std::filesystem::path& base_dir,
+                                PcConfig& cfg,
+                                std::string& out_profile_id,
+                                std::string& out_status);
+
 // Computes lowercase hex SHA-256 of a file using Windows BCrypt. Returns empty string on error.
 std::string ComputeFileSha256Hex(const std::filesystem::path& path);
 
-// Checks whether extracted ARM64 libraries (with SHA-256) and stock Android .depot assets are ready.
+// Checks whether extracted ARM64 or ARMv7 libraries and stock Android .depot assets are ready.
 GameDataStatus CheckGameDataStatus(const PcConfig& cfg);
 
-// Extracts lib/arm64-v8a/{libRealRacing3.so, libc++_shared.so, libfmodex.so, [libNimble.so]}
-// from a user-provided stock RR3 14.0.1 APK into out_arm64_dir and verifies libRealRacing3.so SHA-256.
+// Extracts lib/arm64-v8a/* (preferred) or lib/armeabi-v7a/* shared libraries
+// from a user-provided RR3 APK into out_dir.
 bool ExtractArm64LibsFromApk(const std::filesystem::path& apk_path,
                              const std::filesystem::path& out_arm64_dir,
                              std::string& out_status);

@@ -77,7 +77,7 @@ if [ "$MODE" = portable ]; then
 #!/bin/sh
 DIR=$(cd "$(dirname "$0")" && pwd)
 SUPPORT="$HOME/Library/Application Support/Real Racing 3"
-mkdir -p "$SUPPORT/userdata" "$SUPPORT/work_bins/lib/arm64-v8a"
+mkdir -p "$SUPPORT/userdata" "$SUPPORT/work_bins/lib/arm64-v8a" "$SUPPORT/versions"
 INI="$SUPPORT/rr3_pc.ini"
 if [ ! -f "$INI" ]; then
     sed "s|@SUPPORT@|$SUPPORT|g" "$DIR/../Resources/rr3_pc_portable.ini" > "$INI"

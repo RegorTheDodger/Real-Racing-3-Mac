@@ -13,13 +13,16 @@
 #define RR3_COMPAT_WINDOWS_H
 
 #include <sys/stat.h>
+#include <strings.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <cwchar>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -279,8 +282,22 @@ struct __stat64 {
 };
 
 int _stricmp(const char* a, const char* b);
+inline int _strnicmp(const char* a, const char* b, size_t n) { return strncasecmp(a, b, n); }
 int _wcsnicmp(const wchar_t* a, const wchar_t* b, size_t n);
 int _wcsicmp(const wchar_t* a, const wchar_t* b);
+
+// ---- Win32 synchronisation/interlocked primitives used by the ARMv7 arena ----
+// SRWLOCK is an exclusive lock in the port, so std::mutex has the right semantics.
+using SRWLOCK = std::mutex;
+#define SRWLOCK_INIT {}
+inline void AcquireSRWLockExclusive(SRWLOCK* lock) { if (lock) lock->lock(); }
+inline void ReleaseSRWLockExclusive(SRWLOCK* lock) { if (lock) lock->unlock(); }
+
+inline unsigned char _BitScanReverse(unsigned long* index, unsigned long mask) {
+    if (!mask) return 0;
+    *index = 31ul - static_cast<unsigned long>(__builtin_clz(mask));
+    return 1;
+}
 void* _aligned_malloc(size_t size, size_t alignment);
 void _aligned_free(void* ptr);
 
@@ -306,32 +323,35 @@ int _stati64(const char* path, struct __stat64* st);
 int _pipe(int* fds, unsigned int psize, int textmode);
 
 // ---- MSVC interlocked intrinsics on top of C11 atomics ----
+// A single compare-exchange must NOT retry: on failure it returns the value that
+// was actually there, and it must not write. Retrying would turn the guest's
+// exclusive store (LDXR/STXR) into an unconditional write.
 inline char _InterlockedCompareExchange8(volatile char* dest, char exchange, char comparand) {
-    while (!__atomic_compare_exchange_n(dest, &comparand, exchange, false, __ATOMIC_SEQ_CST,
-                                        __ATOMIC_SEQ_CST)) {
-    }
-    return comparand;
+    char expected = comparand;
+    __atomic_compare_exchange_n(dest, &expected, exchange, false, __ATOMIC_SEQ_CST,
+                                __ATOMIC_SEQ_CST);
+    return expected;
 }
 inline short _InterlockedCompareExchange16(volatile short* dest, short exchange, short comparand) {
-    while (!__atomic_compare_exchange_n(dest, &comparand, exchange, false, __ATOMIC_SEQ_CST,
-                                        __ATOMIC_SEQ_CST)) {
-    }
-    return comparand;
+    short expected = comparand;
+    __atomic_compare_exchange_n(dest, &expected, exchange, false, __ATOMIC_SEQ_CST,
+                                __ATOMIC_SEQ_CST);
+    return expected;
 }
 inline int32_t _InterlockedCompareExchange(volatile int32_t* dest, int32_t exchange, int32_t comparand) {
-    while (!__atomic_compare_exchange_n(dest, &comparand, exchange, false, __ATOMIC_SEQ_CST,
-                                        __ATOMIC_SEQ_CST)) {
-    }
-    return comparand;
+    int32_t expected = comparand;
+    __atomic_compare_exchange_n(dest, &expected, exchange, false, __ATOMIC_SEQ_CST,
+                                __ATOMIC_SEQ_CST);
+    return expected;
 }
 inline int32_t _InterlockedExchange(volatile int32_t* dest, int32_t value) {
     return __atomic_exchange_n(dest, value, __ATOMIC_SEQ_CST);
 }
 inline int64_t _InterlockedCompareExchange64(volatile int64_t* dest, int64_t exchange, int64_t comparand) {
-    while (!__atomic_compare_exchange_n(dest, &comparand, exchange, false, __ATOMIC_SEQ_CST,
-                                        __ATOMIC_SEQ_CST)) {
-    }
-    return comparand;
+    int64_t expected = comparand;
+    __atomic_compare_exchange_n(dest, &expected, exchange, false, __ATOMIC_SEQ_CST,
+                                __ATOMIC_SEQ_CST);
+    return expected;
 }
 unsigned char _InterlockedCompareExchange128(volatile int64_t* dest, int64_t exchangeHigh,
                                              int64_t exchangeLow, int64_t* comparand);
@@ -348,6 +368,11 @@ intptr_t _get_osfhandle(int fd);
 #define _S_IFDIR 0040000
 #define _S_IFREG 0100000
 
+inline int rr3_ctime_s(char* buf, size_t size, const std::time_t* t) {
+    if (!buf || size < 26 || !t) return -1;
+    return ctime_r(t, buf) ? 0 : -1;
+}
+#define ctime_s(buf, size, t) rr3_ctime_s((buf), (size), (t))
 inline int rr3_localtime_s(struct tm* out, const time_t* t) { return localtime_r(t, out) ? 0 : -1; }
 inline int rr3_gmtime_s(struct tm* out, const time_t* t) { return gmtime_r(t, out) ? 0 : -1; }
 #define localtime_s(out, t) rr3_localtime_s((out), (t))

@@ -17,6 +17,30 @@
 
 namespace {
 
+// Windows compares paths case-insensitively with wide strings; POSIX builds use
+// narrow paths, so compare a lowercased copy instead.
+bool PathEqualsNoCase(const std::filesystem::path& a, const std::filesystem::path& b) {
+#ifdef _WIN32
+    return _wcsicmp(a.c_str(), b.c_str()) == 0;
+#else
+    std::string sa = a.string();
+    std::string sb = b.string();
+    std::transform(sa.begin(), sa.end(), sa.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(sb.begin(), sb.end(), sb.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return sa == sb;
+#endif
+}
+
+bool FilenameIsNoCase(const std::filesystem::path& p, const char* name) {
+#ifdef _WIN32
+    return _wcsicmp(p.filename().c_str(), std::filesystem::path(name).c_str()) == 0;
+#else
+    std::string a = p.filename().string();
+    std::transform(a.begin(), a.end(), a.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return a == name;
+#endif
+}
+
 uint16_t ReadLe16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] | (static_cast<uint16_t>(p[1]) << 8));
 }
@@ -234,54 +258,72 @@ const char* DepotGuiTierToDirName(DepotGuiTier tier) {
     return "auto";
 }
 
+std::string ReadDepotCacheBuildId(const std::filesystem::path& root) {
+    if (root.empty()) return {};
+    std::error_code ec;
+    const auto cache_file = root / ".depot" / "asset_list_base.txtCache.txt";
+    if (!std::filesystem::is_regular_file(cache_file, ec)) return {};
+    std::ifstream cf(cache_file, std::ios::binary);
+    uint8_t hdr[64]{};
+    cf.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
+    std::streamsize got = cf.gcount();
+    if (got >= 10 && ReadLe32(hdr) == 0xa4f6f39du) {
+        std::string bid;
+        for (std::streamsize i = 8; i < got; ++i) {
+            char ch = static_cast<char>(hdr[i]);
+            if (ch == '\r' || ch == '\n') break;
+            if (ch >= 32 && ch < 127) bid.push_back(ch);
+        }
+        return bid;
+    }
+    return {};
+}
+
 DepotProfile DetectDepotProfile(const std::filesystem::path& readonly_files_dir,
                                 const std::filesystem::path& userdata_dir) {
     DepotProfile p;
     std::error_code ec;
-    const auto depot = readonly_files_dir / ".depot";
+    const auto ro_depot = readonly_files_dir.empty() ? std::filesystem::path() : (readonly_files_dir / ".depot");
+    const auto ud_depot = userdata_dir.empty() ? std::filesystem::path() : (userdata_dir / ".depot");
+    const bool has_ro_depot = !ro_depot.empty() && std::filesystem::is_directory(ro_depot, ec);
+    const bool has_ud_depot = !ud_depot.empty() && std::filesystem::is_directory(ud_depot, ec);
+    const auto depot = has_ro_depot ? ro_depot : ud_depot;
 
     p.has_apk_res =
-        std::filesystem::is_regular_file(readonly_files_dir / "apk" / "res" / "asset_list_base.txt", ec) ||
+        (!readonly_files_dir.empty() &&
+         std::filesystem::is_regular_file(readonly_files_dir / "apk" / "res" / "asset_list_base.txt", ec)) ||
         (!userdata_dir.empty() &&
          std::filesystem::is_regular_file(userdata_dir / "apk" / "res" / "asset_list_base.txt", ec));
 
     // Read build number from asset_list_base.txtCache.txt (8-byte header 0xa4f6f39d + version, then ASCII build line)
     for (const auto& root : {userdata_dir, readonly_files_dir}) {
-        if (root.empty()) continue;
-        const auto cache_file = root / ".depot" / "asset_list_base.txtCache.txt";
-        if (std::filesystem::is_regular_file(cache_file, ec)) {
-            std::ifstream cf(cache_file, std::ios::binary);
-            uint8_t hdr[64]{};
-            cf.read(reinterpret_cast<char*>(hdr), sizeof(hdr));
-            std::streamsize got = cf.gcount();
-            if (got >= 10 && ReadLe32(hdr) == 0xa4f6f39du) {
-                std::string bid;
-                for (std::streamsize i = 8; i < got; ++i) {
-                    char ch = static_cast<char>(hdr[i]);
-                    if (ch == '\r' || ch == '\n') break;
-                    if (ch >= 32 && ch < 127) bid.push_back(ch);
-                }
-                p.cache_build_id = bid;
-            }
+        std::string bid = ReadDepotCacheBuildId(root);
+        if (!bid.empty()) {
+            p.cache_build_id = std::move(bid);
             break;
         }
     }
 
-    if (!std::filesystem::is_directory(depot, ec)) {
+    if (!has_ro_depot && !has_ud_depot) {
         return p;
     }
 
-    // 1. Detect installed gui_assets resolution tier (2048x1536 vs 960x640 vs 480x320)
-    const auto gui_root = depot / "gui_assets";
-    p.gui_2048_count = CountRegularFilesCapped(gui_root / "2048x1536", 500);
-    p.gui_960_count  = CountRegularFilesCapped(gui_root / "960x640", 500);
-    p.gui_480_count  = CountRegularFilesCapped(gui_root / "480x320", 500);
-    if (!userdata_dir.empty()) {
-        const auto ud_gui = userdata_dir / ".depot" / "gui_assets";
-        p.gui_2048_count += CountRegularFilesCapped(ud_gui / "2048x1536", 500);
-        p.gui_960_count  += CountRegularFilesCapped(ud_gui / "960x640", 500);
-        p.gui_480_count  += CountRegularFilesCapped(ud_gui / "480x320", 500);
-    }
+    // 1. Detect installed GUI resolution tier (gui_assets/<tier> on newer builds, assets_<tier> on older builds).
+    auto add_tier_counts = [&](const std::filesystem::path& root_depot) {
+        const auto gui_root = root_depot / "gui_assets";
+        auto add_capped = [](size_t& dst, const std::filesystem::path& dir) {
+            if (dst >= 500) return;
+            dst = std::min<size_t>(500, dst + CountRegularFilesCapped(dir, 500 - dst));
+        };
+        add_capped(p.gui_2048_count, gui_root / "2048x1536");
+        add_capped(p.gui_960_count,  gui_root / "960x640");
+        add_capped(p.gui_480_count,  gui_root / "480x320");
+        add_capped(p.gui_2048_count, root_depot / "assets_2048x1536");
+        add_capped(p.gui_960_count,  root_depot / "assets_960x640");
+        add_capped(p.gui_480_count,  root_depot / "assets_480x320");
+    };
+    if (has_ro_depot) add_tier_counts(ro_depot);
+    if (has_ud_depot) add_tier_counts(ud_depot);
 
     size_t best_gui = std::max({p.gui_2048_count, p.gui_960_count, p.gui_480_count});
     if (best_gui > 0) {
@@ -340,26 +382,142 @@ DepotProfile DetectDepotProfile(const std::filesystem::path& readonly_files_dir,
     return p;
 }
 
+bool IsDepotGuiTierInstalled(const DepotProfile& profile, DepotGuiTier tier) {
+    const size_t best = std::max({profile.gui_2048_count, profile.gui_960_count, profile.gui_480_count});
+    if (best == 0) return false;
+    size_t count = 0;
+    switch (tier) {
+        case DepotGuiTier::Res2048x1536: count = profile.gui_2048_count; break;
+        case DepotGuiTier::Res960x640:   count = profile.gui_960_count;  break;
+        case DepotGuiTier::Res480x320:   count = profile.gui_480_count;  break;
+        case DepotGuiTier::Auto:         return false;
+    }
+    return count > 0 && count * 2 >= best;
+}
+
+bool ComputeBootGuiView(int render_w, int render_h, const DepotProfile& profile,
+                        int& out_boot_w, int& out_boot_h) {
+    out_boot_w = render_w;
+    out_boot_h = render_h;
+    if (profile.gui_tier == DepotGuiTier::Auto) return false;
+
+    const DepotGuiTier natural_tier =
+        (render_w >= 2048 || render_h >= 1536)
+            ? DepotGuiTier::Res2048x1536
+            : ((render_w >= 960 || render_h >= 640) ? DepotGuiTier::Res960x640
+                                                    : DepotGuiTier::Res480x320);
+    if (IsDepotGuiTierInstalled(profile, natural_tier)) {
+        return false;
+    }
+
+    const double aspect = static_cast<double>(std::max(1, render_w)) / std::max(1, render_h);
+    if (profile.gui_tier == DepotGuiTier::Res2048x1536) {
+        if (out_boot_w < 2048 && out_boot_h < 1536) {
+            out_boot_w = 2048;
+            out_boot_h = std::max(360, static_cast<int>(std::lround(out_boot_w / aspect)) & ~1);
+            if (out_boot_w <= out_boot_h) out_boot_w = out_boot_h + 16;
+            return true;
+        }
+    } else if (profile.gui_tier == DepotGuiTier::Res480x320) {
+        if (out_boot_w >= 960 || out_boot_h >= 640) {
+            const double s = std::min(958.0 / out_boot_w, 638.0 / out_boot_h);
+            out_boot_w = std::max(480, static_cast<int>(out_boot_w * s + 0.5) & ~1);
+            out_boot_h = std::max(320, static_cast<int>(out_boot_h * s + 0.5) & ~1);
+            if (out_boot_w <= out_boot_h) out_boot_w = out_boot_h + 16;
+            return true;
+        }
+    } else {
+        if (out_boot_w > 1920 || out_boot_h > 1080) {
+            const double s = std::min(1920.0 / out_boot_w, 1080.0 / out_boot_h);
+            out_boot_w = std::max(640, static_cast<int>(out_boot_w * s + 0.5) & ~1);
+            out_boot_h = std::max(360, static_cast<int>(out_boot_h * s + 0.5) & ~1);
+            if (out_boot_w <= out_boot_h) out_boot_w = out_boot_h + 16;
+            return true;
+        } else if (out_boot_w < 960 && out_boot_h < 640) {
+            out_boot_w = 960;
+            out_boot_h = std::max(360, static_cast<int>(std::lround(out_boot_w / aspect)) & ~1);
+            if (out_boot_w <= out_boot_h) out_boot_w = out_boot_h + 16;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool EnsureApkResExtracted(const std::filesystem::path& apk_path,
                            const std::filesystem::path& readonly_files_dir,
                            const std::filesystem::path& userdata_dir,
                            std::string& out_status) {
     std::error_code ec;
-    if (std::filesystem::is_regular_file(readonly_files_dir / "apk" / "res" / "asset_list_base.txt", ec)) {
-        out_status = "APK res/ already present in game data folder.";
+    const bool has_apk = !apk_path.empty() && std::filesystem::is_regular_file(apk_path, ec);
+    const auto apk_out = userdata_dir / "apk";
+    const auto stamp_path = apk_out / ".apk_source.txt";
+
+    // Fingerprint the APK by filename, size, and mtime so switching builds
+    // refreshes userdata/apk/res/ with the current APK's resources.
+    std::string apk_sig;
+    if (has_apk) {
+        const auto sz = std::filesystem::file_size(apk_path, ec);
+        const auto mt = std::filesystem::last_write_time(apk_path, ec).time_since_epoch().count();
+        apk_sig = apk_path.filename().string() + "|" +
+                  std::to_string(static_cast<unsigned long long>(sz)) + "|" +
+                  std::to_string(static_cast<long long>(mt));
+    }
+
+    const bool has_ro_res =
+        !readonly_files_dir.empty() &&
+        std::filesystem::is_regular_file(readonly_files_dir / "apk" / "res" / "asset_list_base.txt", ec);
+    // If readonly_files_dir already contains apk/res/ AND matches the same RR3 generation (v14.0.1
+    // stock or compatible modded build), prefer it so mixing a v14.0.1/PRR APK with stock EA data
+    // stays consistent with .depot (no spurious 460 MB download prompts). For different RR3 versions
+    // (e.g. v7.6.0) or data packs without files/apk/res/ (e.g. Project Resurrection zips), extract
+    // the APK's own inner resource ZIP into userdata/apk/res/ and refresh whenever the APK changes.
+    bool same_gen_as_ro = false;
+    if (has_ro_res && has_apk) {
+        const auto ro_cache = readonly_files_dir / ".depot" / "asset_list_base.txtCache.txt";
+        if (std::filesystem::is_regular_file(ro_cache, ec)) {
+            std::string fname = apk_path.filename().string();
+            std::transform(fname.begin(), fname.end(), fname.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            // Detect whether APK ships an incompatible older/custom generation (e.g. 7.6.0 vs 14.0.1)
+            // by checking whether work_bins or APK name is v14.0.1/PRR. Even more reliably: check if
+            // the inner ZIP is v14.0.1-style (res/xR.zip) or if the APK's arm64 libRealRacing3.so
+            // isn't needed to override matching files/apk/res/.
+            same_gen_as_ro = (fname.find("14.0") != std::string::npos || fname.find("b62") != std::string::npos ||
+                              fname.find("prr") != std::string::npos);
+        }
+    }
+    if (has_ro_res && (!has_apk || same_gen_as_ro)) {
+        // Clear any stale unpacked userdata/apk/res/ left over from another RR3 version (e.g. v7.6.0).
+        if (!userdata_dir.empty() && std::filesystem::is_directory(apk_out / "res", ec)) {
+            std::filesystem::remove_all(apk_out / "res", ec);
+            std::filesystem::remove(stamp_path, ec);
+        }
+        out_status = "APK resources found in your data folder.";
         return true;
     }
     if (!userdata_dir.empty() &&
-        std::filesystem::is_regular_file(userdata_dir / "apk" / "res" / "asset_list_base.txt", ec)) {
-        out_status = "APK res/ already unpacked in userdata/apk/res.";
-        return true;
+        std::filesystem::is_regular_file(apk_out / "res" / "asset_list_base.txt", ec)) {
+        if (!has_apk) {
+            out_status = "APK resources are already unpacked.";
+            return true;
+        }
+        std::ifstream sf(stamp_path);
+        std::string saved_sig;
+        if (sf.is_open() && std::getline(sf, saved_sig) && saved_sig == apk_sig) {
+            out_status = "APK resources are up to date.";
+            return true;
+        }
     }
-    if (apk_path.empty() || !std::filesystem::is_regular_file(apk_path, ec)) {
-        out_status = "Missing files/apk/res/ and no APK found to extract res/xR.zip.";
+    if (!has_apk) {
+        out_status = "Missing files/apk/res/ and no APK found to unpack resources from.";
         return false;
     }
     if (userdata_dir.empty()) {
-        out_status = "No writable userdata_dir available for APK res/ extraction.";
+        if (std::filesystem::is_regular_file(readonly_files_dir / "apk" / "res" / "asset_list_base.txt", ec)) {
+            out_status = "APK resources found in your data folder.";
+            return true;
+        }
+        out_status = "No writable userdata folder available to unpack APK resources.";
         return false;
     }
 
@@ -426,7 +584,7 @@ bool EnsureApkResExtracted(const std::filesystem::path& apk_path,
         std::string entry_name(reinterpret_cast<const char*>(cd.data() + pos + 46), name_len);
         pos += 46 + name_len + extra_len + comment_len;
 
-        if (entry_name == "res/xR.zip") {
+        if (entry_name == "res/xR.zip" || entry_name == "res/raw/res.zip") {
             hit = {entry_name, method, comp_sz, uncomp_sz, lfh_off};
             found_exact = true;
             break;
@@ -439,7 +597,7 @@ bool EnsureApkResExtracted(const std::filesystem::path& apk_path,
     }
 
     if (hit.name.empty()) {
-        out_status = "No embedded resource zip (res/xR.zip) found in APK.";
+        out_status = "No embedded resource zip found in APK.";
         return false;
     }
 
@@ -484,14 +642,143 @@ bool EnsureApkResExtracted(const std::filesystem::path& apk_path,
 
     size_t extracted_count = 0;
     std::string err;
-    const auto apk_out = userdata_dir / "apk";
+    // Clear old unpacked APK res/ before extracting a new build.
+    if (std::filesystem::is_directory(apk_out / "res", ec)) {
+        std::filesystem::remove_all(apk_out / "res", ec);
+    }
     if (!ExtractZipBufferToDir(zip_ptr, zip_len, apk_out, extracted_count, err)) {
         out_status = err;
         return false;
     }
+    {
+        std::ofstream sf(stamp_path, std::ios::trunc);
+        if (sf.is_open()) sf << apk_sig << "\n";
+    }
 
     out_status = "Unpacked " + std::to_string(extracted_count) + " APK resource files from " +
                  hit.name + " into userdata/apk/res.";
+    return true;
+}
+
+bool EnsureDepotOverlayConsistent(const std::filesystem::path& readonly_files_dir,
+                                  const std::filesystem::path& userdata_dir,
+                                  std::string& out_status) {
+    out_status.clear();
+    if (userdata_dir.empty()) return true;
+    std::error_code ec;
+    const auto ud_depot = userdata_dir / ".depot";
+    const bool has_ro_depot =
+        !readonly_files_dir.empty() && std::filesystem::is_directory(readonly_files_dir / ".depot", ec);
+    if (!has_ro_depot) {
+        // Online-only mode (e.g. Project Resurrection without a separate data folder): keep userdata/.depot intact.
+        std::filesystem::create_directories(ud_depot, ec);
+        out_status = "Using writable userdata/.depot for online asset downloads.";
+        return true;
+    }
+
+    const auto stamp_path = ud_depot / ".depot_source.txt";
+    const auto canon_ro = std::filesystem::weakly_canonical(readonly_files_dir, ec);
+    const std::string ro_sig = (canon_ro.empty() ? readonly_files_dir : canon_ro).string();
+    const std::string ro_build = ReadDepotCacheBuildId(readonly_files_dir);
+    const std::string ud_build = ReadDepotCacheBuildId(userdata_dir);
+
+    std::string saved_sig;
+    if (std::filesystem::is_regular_file(stamp_path, ec)) {
+        std::ifstream sf(stamp_path);
+        std::getline(sf, saved_sig);
+    }
+
+    const bool build_mismatch = !ro_build.empty() && !ud_build.empty() && (ro_build != ud_build);
+    const bool source_changed = !saved_sig.empty() && (_stricmp(saved_sig.c_str(), ro_sig.c_str()) != 0);
+    const bool legacy_stale_cache =
+        saved_sig.empty() && !ro_build.empty() &&
+        std::filesystem::is_regular_file(ud_depot / "asset_list_base.txtCache.txt", ec) &&
+        (ud_build != ro_build);
+
+    if (build_mismatch || source_changed || legacy_stale_cache) {
+        std::filesystem::remove_all(ud_depot, ec);
+        std::filesystem::create_directories(ud_depot, ec);
+        std::ofstream sf(stamp_path, std::ios::trunc);
+        if (sf.is_open()) sf << ro_sig << "\n";
+        out_status = "Cleared stale userdata/.depot cache from previous RR3 data/version (saves preserved).";
+        return true;
+    }
+
+    std::filesystem::create_directories(ud_depot, ec);
+    if (saved_sig.empty()) {
+        std::ofstream sf(stamp_path, std::ios::trunc);
+        if (sf.is_open()) sf << ro_sig << "\n";
+    }
+    return true;
+}
+
+bool ClearPortRuntimeFolders(const std::filesystem::path& userdata_dir,
+                             const std::filesystem::path& work_bins_dir,
+                             const std::filesystem::path& readonly_files_dir,
+                             std::string& out_status) {
+    std::error_code ec;
+    const auto ro_canon = readonly_files_dir.empty()
+                              ? std::filesystem::path()
+                              : std::filesystem::weakly_canonical(readonly_files_dir, ec);
+
+    auto is_safe_target = [&](const std::filesystem::path& p) -> bool {
+        if (p.empty()) return false;
+        std::error_code lec;
+        auto c = std::filesystem::weakly_canonical(p, lec);
+        if (c.empty()) c = p.lexically_normal();
+        if (c == c.root_path() || c.filename().empty()) return false;
+        if (!ro_canon.empty() && PathEqualsNoCase(c, ro_canon)) return false;
+        return true;
+    };
+
+    int removed = 0;
+    std::vector<std::string> errors;
+    auto remove_dir = [&](const std::filesystem::path& p, const char* label) {
+        if (p.empty()) return;
+        std::error_code lec;
+        if (!std::filesystem::exists(p, lec)) return;
+        if (!is_safe_target(p)) {
+            errors.push_back(std::string("Refused unsafe ") + label + " path: " + p.string());
+            return;
+        }
+        std::filesystem::remove_all(p, lec);
+        if (lec) {
+            errors.push_back(std::string("Could not remove ") + label + ": " + lec.message());
+        } else {
+            ++removed;
+        }
+    };
+
+    // If work_bins_dir points inside work_bins/lib/arm64-v8a, remove the top-level work_bins folder.
+    std::filesystem::path wb_root = work_bins_dir;
+    if (!wb_root.empty()) {
+        std::filesystem::path cur = wb_root.lexically_normal();
+        for (int i = 0; i < 3 && cur.has_parent_path(); ++i) {
+            if (FilenameIsNoCase(cur, "work_bins")) {
+                wb_root = cur;
+                break;
+            }
+            cur = cur.parent_path();
+        }
+    }
+
+    remove_dir(userdata_dir, "userdata");
+    remove_dir(wb_root, "work_bins");
+
+    if (!errors.empty()) {
+        std::ostringstream oss;
+        for (size_t i = 0; i < errors.size(); ++i) {
+            if (i > 0) oss << "\n";
+            oss << errors[i];
+        }
+        out_status = oss.str();
+        return false;
+    }
+    if (removed == 0) {
+        out_status = "Nothing to delete (userdata and work_bins are already gone).";
+        return true;
+    }
+    out_status = "Deleted userdata and work_bins.";
     return true;
 }
 
@@ -608,6 +895,67 @@ bool IsCompatibleRr3_14_0_1So(const std::filesystem::path& so_path) {
     return true;
 }
 
+bool IsProjectResurrectionSo(const std::filesystem::path& so_path) {
+    std::ifstream in(so_path, std::ios::binary);
+    if (!in.is_open()) return false;
+
+    static constexpr const char* kMarkers[] = {
+        "project resurrection",
+        "project-resurrection",
+        "prr website",
+        "prr|offline",
+        "prr|log",
+    };
+    constexpr size_t kChunk = 1024 * 1024;
+    constexpr size_t kOverlap = 64;
+    std::string buf(kOverlap + kChunk, '\0');
+    size_t carry = 0;
+
+    while (in.good()) {
+        in.read(buf.data() + carry, static_cast<std::streamsize>(kChunk));
+        const size_t got = static_cast<size_t>(in.gcount());
+        if (got == 0) break;
+        const size_t total = carry + got;
+        for (size_t i = carry; i < total; ++i) {
+            unsigned char c = static_cast<unsigned char>(buf[i]);
+            if (c >= 'A' && c <= 'Z') buf[i] = static_cast<char>(c + ('a' - 'A'));
+        }
+        std::string_view view(buf.data(), total);
+        for (const char* marker : kMarkers) {
+            if (view.find(marker) != std::string_view::npos) {
+                return true;
+            }
+        }
+        carry = std::min(kOverlap, total);
+        std::memmove(buf.data(), buf.data() + total - carry, carry);
+    }
+    return false;
+}
+
+namespace {
+
+bool IsArm32ElfFile(const std::filesystem::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return false;
+    uint8_t ehdr[20]{};
+    in.read(reinterpret_cast<char*>(ehdr), sizeof(ehdr));
+    if (in.gcount() < 20) return false;
+    if (ehdr[0] != 0x7F || ehdr[1] != 'E' || ehdr[2] != 'L' || ehdr[3] != 'F') return false;
+    const uint16_t e_machine = ReadLe16(ehdr + 18);
+    return ehdr[4] == 1 && e_machine == 40u; // ELFCLASS32 + EM_ARM
+}
+
+std::filesystem::path ResolveProfileWorkBinsDir(const std::filesystem::path& profile_root) {
+    std::error_code ec;
+    const auto p64 = (profile_root / "work_bins" / "lib" / "arm64-v8a").lexically_normal();
+    const auto p32 = (profile_root / "work_bins" / "lib" / "armeabi-v7a").lexically_normal();
+    if (std::filesystem::is_regular_file(p64 / "libRealRacing3.so", ec)) return p64;
+    if (std::filesystem::is_regular_file(p32 / "libRealRacing3.so", ec)) return p32;
+    return p64;
+}
+
+} // namespace
+
 GameDataStatus CheckGameDataStatus(const PcConfig& cfg) {
     GameDataStatus st;
     std::error_code ec;
@@ -616,18 +964,25 @@ GameDataStatus CheckGameDataStatus(const PcConfig& cfg) {
     const auto p_rr3 = bins / "libRealRacing3.so";
     const auto p_cpp = bins / "libc++_shared.so";
     const auto p_fmod = bins / "libfmodex.so";
-    st.has_libs = std::filesystem::is_regular_file(p_rr3, ec) &&
-                  std::filesystem::is_regular_file(p_cpp, ec) &&
-                  std::filesystem::is_regular_file(p_fmod, ec);
+    const bool has_rr3 = std::filesystem::is_regular_file(p_rr3, ec);
+    st.is_arm32 = has_rr3 && IsArm32ElfFile(p_rr3);
+    if (st.is_arm32) {
+        st.has_libs = has_rr3 && std::filesystem::is_regular_file(p_fmod, ec);
+    } else {
+        st.has_libs = has_rr3 &&
+                      std::filesystem::is_regular_file(p_cpp, ec) &&
+                      std::filesystem::is_regular_file(p_fmod, ec);
+    }
     if (st.has_libs) {
         st.rr3_sha256 = ComputeFileSha256Hex(p_rr3);
-        st.hash_matches = (st.rr3_sha256 == kExpectedRr3SoSha256);
-        st.is_patched_14_0_1 = !st.hash_matches && IsCompatibleRr3_14_0_1So(p_rr3);
+        st.hash_matches = !st.is_arm32 && (st.rr3_sha256 == kExpectedRr3SoSha256);
+        st.is_patched_14_0_1 = !st.is_arm32 && !st.hash_matches && IsCompatibleRr3_14_0_1So(p_rr3);
+        st.is_project_resurrection = !st.hash_matches && IsProjectResurrectionSo(p_rr3);
     }
 
     const std::filesystem::path ro(cfg.readonly_files_dir);
-    st.has_depot = std::filesystem::is_directory(ro / ".depot", ec);
-    if (st.has_depot) {
+    st.has_depot = !cfg.readonly_files_dir.empty() && std::filesystem::is_directory(ro / ".depot", ec);
+    if (st.has_depot || st.is_project_resurrection) {
         st.depot_profile = DetectDepotProfile(ro, std::filesystem::path(cfg.userdata_dir));
     }
 
@@ -637,20 +992,32 @@ GameDataStatus CheckGameDataStatus(const PcConfig& cfg) {
     st.has_save_data = (st.save_file_count > 0);
 
     std::ostringstream oss;
-    if (st.has_libs && (st.hash_matches || st.is_patched_14_0_1) && st.has_depot) {
-        oss << "Ready to play (RR3 v14.0.1"
-            << (st.is_patched_14_0_1 ? " modded" : "")
+    if (st.has_libs && st.is_project_resurrection && !st.has_depot) {
+        oss << "Ready to play (Project Resurrection · online assets)";
+    } else if (st.has_libs && st.has_depot) {
+        std::string build_tag;
+        if (st.is_project_resurrection) {
+            build_tag = "Project Resurrection";
+        } else if (st.hash_matches) {
+            build_tag = "RR3 v14.0.1";
+        } else if (st.is_patched_14_0_1) {
+            build_tag = "RR3 v14.0.1 modded";
+        } else {
+            const std::string ver = DetectInstalledGameVersion(cfg);
+            build_tag = ver.empty() ? "RR3 custom" : ("RR3 v" + ver);
+        }
+        if (st.is_arm32) {
+            build_tag += " · 32-bit";
+        }
+        oss << "Ready to play (" << build_tag
             << " · " << DepotGpuFormatToString(st.depot_profile.gpu_format)
             << " · UI " << DepotGuiTierToDirName(st.depot_profile.gui_tier) << ")";
     } else if (!st.has_libs && !st.has_depot) {
-        oss << "Setup required: select your Real Racing 3 APK to extract libraries and select com.ea.games.r3_row data folder.";
+        oss << "Pick an RR3 APK and click Extract. Also set com.ea.games.r3_row (not needed for Project Resurrection).";
     } else if (!st.has_libs) {
-        oss << "Missing ARM64 libraries: browse for Real Racing 3 APK and click Extract.";
-    } else if (!st.hash_matches) {
-        oss << "Warning: libRealRacing3.so SHA-256 differs from v14.0.1 (" << st.rr3_sha256.substr(0, 12) << "...).";
-        if (!st.has_depot) oss << " Also missing .depot game data folder.";
+        oss << "Missing game binaries. Pick an RR3 APK and click Extract.";
     } else {
-        oss << "Libraries OK, but .depot folder was not found in Game Data path.";
+        oss << "Binaries are ready, but no .depot folder was found in the data path.";
     }
     st.summary = oss.str();
     return st;
@@ -661,18 +1028,18 @@ bool ExtractArm64LibsFromApk(const std::filesystem::path& apk_path,
                              std::string& out_status) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(apk_path, ec)) {
-        out_status = "APK file not found: " + apk_path.string();
+        out_status = "Couldn't find APK: " + apk_path.string();
         return false;
     }
 
     std::ifstream in(apk_path, std::ios::binary | std::ios::ate);
     if (!in.is_open()) {
-        out_status = "Could not open APK file for reading.";
+        out_status = "Couldn't open the APK file.";
         return false;
     }
     const int64_t file_size = static_cast<int64_t>(in.tellg());
     if (file_size < 22) {
-        out_status = "File is too small to be a valid APK/ZIP archive.";
+        out_status = "This file isn't a valid APK.";
         return false;
     }
 
@@ -693,7 +1060,7 @@ bool ExtractArm64LibsFromApk(const std::filesystem::path& apk_path,
         }
     }
     if (eocd_pos < 0) {
-        out_status = "Invalid APK: ZIP Central Directory header not found.";
+        out_status = "This file doesn't look like a valid APK.";
         return false;
     }
 
@@ -701,7 +1068,7 @@ bool ExtractArm64LibsFromApk(const std::filesystem::path& apk_path,
     const uint32_t cd_size = ReadLe32(tail.data() + eocd_pos + 12);
     const uint32_t cd_offset = ReadLe32(tail.data() + eocd_pos + 16);
     if (static_cast<int64_t>(cd_offset) + static_cast<int64_t>(cd_size) > file_size) {
-        out_status = "Invalid APK: Central Directory extends past EOF.";
+        out_status = "This APK looks corrupted.";
         return false;
     }
 
@@ -709,24 +1076,20 @@ bool ExtractArm64LibsFromApk(const std::filesystem::path& apk_path,
     in.seekg(cd_offset, std::ios::beg);
     in.read(reinterpret_cast<char*>(cd.data()), static_cast<std::streamsize>(cd_size));
     if (!in.good()) {
-        out_status = "Failed reading ZIP Central Directory.";
+        out_status = "Couldn't read the APK contents.";
         return false;
     }
 
-    const std::set<std::string> wanted = {
-        "lib/arm64-v8a/libRealRacing3.so",
-        "lib/arm64-v8a/libc++_shared.so",
-        "lib/arm64-v8a/libfmodex.so",
-        "lib/arm64-v8a/libNimble.so",
+    struct ZipEntryRec {
+        std::string name;
+        uint16_t method = 0;
+        uint32_t comp_size = 0;
+        uint32_t uncomp_size = 0;
+        uint32_t local_offset = 0;
     };
-
-    std::filesystem::create_directories(out_arm64_dir, ec);
-    if (ec) {
-        out_status = "Failed creating output directory: " + out_arm64_dir.string();
-        return false;
-    }
-
-    std::set<std::string> extracted;
+    std::vector<ZipEntryRec> all_entries;
+    bool has_arm64_rr3 = false;
+    bool has_arm32_rr3 = false;
     size_t pos = 0;
     for (uint16_t idx = 0; idx < total_entries && pos + 46 <= cd.size(); ++idx) {
         if (ReadLe32(cd.data() + pos) != 0x02014b50u) break;
@@ -737,55 +1100,87 @@ bool ExtractArm64LibsFromApk(const std::filesystem::path& apk_path,
         const uint16_t extra_len = ReadLe16(cd.data() + pos + 30);
         const uint16_t comment_len = ReadLe16(cd.data() + pos + 32);
         const uint32_t local_offset = ReadLe32(cd.data() + pos + 42);
-
         if (pos + 46 + name_len > cd.size()) break;
         std::string entry_name(reinterpret_cast<const char*>(cd.data() + pos + 46), name_len);
         pos += 46 + name_len + extra_len + comment_len;
 
-        if (!wanted.count(entry_name)) continue;
+        if (entry_name == "lib/arm64-v8a/libRealRacing3.so") has_arm64_rr3 = true;
+        if (entry_name == "lib/armeabi-v7a/libRealRacing3.so") has_arm32_rr3 = true;
+        if (entry_name.rfind("lib/arm64-v8a/", 0) == 0 || entry_name.rfind("lib/armeabi-v7a/", 0) == 0) {
+            all_entries.push_back({std::move(entry_name), method, comp_size, uncomp_size, local_offset});
+        }
+    }
+
+    if (!has_arm64_rr3 && !has_arm32_rr3) {
+        out_status = "This APK doesn't include ARM libraries (arm64-v8a or armeabi-v7a).";
+        return false;
+    }
+
+    const bool use_arm32 = !has_arm64_rr3;
+    const std::string abi_prefix = use_arm32 ? "lib/armeabi-v7a/" : "lib/arm64-v8a/";
+    const std::set<std::string> wanted = {
+        abi_prefix + "libRealRacing3.so",
+        abi_prefix + "libc++_shared.so",
+        abi_prefix + "libfmodex.so",
+        abi_prefix + "libNimble.so",
+    };
+
+    std::filesystem::create_directories(out_arm64_dir, ec);
+    if (ec) {
+        out_status = "Failed creating output directory: " + out_arm64_dir.string();
+        return false;
+    }
+    // Remove stale .so files from a previous extraction into this folder.
+    for (const char* leaf : {"libRealRacing3.so", "libc++_shared.so", "libfmodex.so", "libNimble.so"}) {
+        std::filesystem::remove(out_arm64_dir / leaf, ec);
+    }
+
+    std::set<std::string> extracted;
+    for (const auto& rec : all_entries) {
+        if (!wanted.count(rec.name)) continue;
 
         uint8_t lfh[30]{};
-        in.seekg(local_offset, std::ios::beg);
+        in.seekg(rec.local_offset, std::ios::beg);
         in.read(reinterpret_cast<char*>(lfh), sizeof(lfh));
         if (!in.good() || ReadLe32(lfh) != 0x04034b50u) {
-            out_status = "Corrupt ZIP local file header for " + entry_name;
+            out_status = "Corrupt ZIP local file header for " + rec.name;
             return false;
         }
         const uint16_t lfh_name_len = ReadLe16(lfh + 26);
         const uint16_t lfh_extra_len = ReadLe16(lfh + 28);
-        const int64_t data_offset = static_cast<int64_t>(local_offset) + 30 + lfh_name_len + lfh_extra_len;
-        if (data_offset + comp_size > file_size) {
-            out_status = "Corrupt ZIP payload bounds for " + entry_name;
+        const int64_t data_offset = static_cast<int64_t>(rec.local_offset) + 30 + lfh_name_len + lfh_extra_len;
+        if (data_offset + rec.comp_size > file_size) {
+            out_status = "Corrupt ZIP payload bounds for " + rec.name;
             return false;
         }
 
-        std::vector<uint8_t> raw(comp_size);
+        std::vector<uint8_t> raw(rec.comp_size);
         in.seekg(data_offset, std::ios::beg);
-        in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(comp_size));
+        in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(rec.comp_size));
         if (!in.good()) {
-            out_status = "Failed reading compressed bytes for " + entry_name;
+            out_status = "Failed reading compressed bytes for " + rec.name;
             return false;
         }
 
         std::vector<uint8_t> decoded;
         const uint8_t* write_ptr = nullptr;
         size_t write_len = 0;
-        if (method == 0) {
+        if (rec.method == 0) {
             write_ptr = raw.data();
             write_len = raw.size();
-        } else if (method == 8) {
-            if (!InflateRaw(raw.data(), raw.size(), decoded, uncomp_size)) {
-                out_status = "zlib inflate failed for " + entry_name;
+        } else if (rec.method == 8) {
+            if (!InflateRaw(raw.data(), raw.size(), decoded, rec.uncomp_size)) {
+                out_status = "zlib inflate failed for " + rec.name;
                 return false;
             }
             write_ptr = decoded.data();
             write_len = decoded.size();
         } else {
-            out_status = "Unsupported ZIP compression method (" + std::to_string(method) + ") for " + entry_name;
+            out_status = "Unsupported ZIP compression method (" + std::to_string(rec.method) + ") for " + rec.name;
             return false;
         }
 
-        const auto leaf = std::filesystem::path(entry_name).filename();
+        const auto leaf = std::filesystem::path(rec.name).filename();
         const auto dst = out_arm64_dir / leaf;
         std::ofstream out(dst, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
@@ -800,24 +1195,36 @@ bool ExtractArm64LibsFromApk(const std::filesystem::path& apk_path,
         extracted.insert(leaf.string());
     }
 
-    if (!extracted.count("libRealRacing3.so") ||
-        !extracted.count("libc++_shared.so") ||
-        !extracted.count("libfmodex.so")) {
-        out_status = "APK is missing required ARM64 libraries (lib/arm64-v8a/libRealRacing3.so, libc++_shared.so, libfmodex.so).";
+    const bool required_ok = use_arm32
+        ? (extracted.count("libRealRacing3.so") && extracted.count("libfmodex.so"))
+        : (extracted.count("libRealRacing3.so") && extracted.count("libc++_shared.so") && extracted.count("libfmodex.so"));
+    if (!required_ok) {
+        out_status = use_arm32
+            ? "Missing required 32-bit ARM libraries (libRealRacing3.so, libfmodex.so) in APK."
+            : "Missing required 64-bit ARM libraries (libRealRacing3.so, libc++_shared.so, libfmodex.so) in APK.";
         return false;
     }
 
-    const std::string sha = ComputeFileSha256Hex(out_arm64_dir / "libRealRacing3.so");
-    if (sha == kExpectedRr3SoSha256) {
-        out_status = "Extracted " + std::to_string(extracted.size()) +
-                     " ARM64 libraries. Verified RR3 v14.0.1 SHA-256 (" + sha.substr(0, 12) + "...).";
-    } else if (IsCompatibleRr3_14_0_1So(out_arm64_dir / "libRealRacing3.so")) {
-        out_status = "Extracted " + std::to_string(extracted.size()) +
-                     " ARM64 libraries. Detected compatible patched RR3 v14.0.1 build (" + sha.substr(0, 12) + "...).";
+    const auto p_rr3 = out_arm64_dir / "libRealRacing3.so";
+    const std::string sha = ComputeFileSha256Hex(p_rr3);
+    const bool is_prr = (sha != kExpectedRr3SoSha256) && IsProjectResurrectionSo(p_rr3);
+    if (use_arm32) {
+        const ApkManifestInfo mi = DetectApkManifestInfo(apk_path);
+        const std::string ver_lbl = mi.version_name.empty() ? "RR3 32-bit ARMv7" : ("RR3 v" + mi.version_name + ", 32-bit ARMv7");
+        out_status = "Unpacked " + std::to_string(extracted.size()) + " files (" + ver_lbl + ").";
+    } else if (sha == kExpectedRr3SoSha256) {
+        out_status = "Unpacked " + std::to_string(extracted.size()) +
+                     " files (RR3 v14.0.1).";
+    } else if (is_prr) {
+        out_status = "Unpacked " + std::to_string(extracted.size()) +
+                     " files (Project Resurrection).\n"
+                     "You don't need a separate data folder. It will download assets automatically in Online mode.";
+    } else if (IsCompatibleRr3_14_0_1So(p_rr3)) {
+        out_status = "Unpacked " + std::to_string(extracted.size()) +
+                     " files (modded RR3 v14.0.1).";
     } else {
-        out_status = "Extracted " + std::to_string(extracted.size()) +
-                     " ARM64 libraries, but libRealRacing3.so SHA-256 (" + sha.substr(0, 12) +
-                     "...) does not match tested v14.0.1.";
+        out_status = "Unpacked " + std::to_string(extracted.size()) +
+                     " files (other RR3 build).";
     }
     return true;
 }
@@ -827,25 +1234,25 @@ bool NormalizeGameDataDir(const std::filesystem::path& chosen_dir,
                           std::string& out_status) {
     std::error_code ec;
     if (!std::filesystem::is_directory(chosen_dir, ec)) {
-        out_status = "Selected folder does not exist.";
+        out_status = "That folder doesn't exist.";
         return false;
     }
     if (std::filesystem::is_directory(chosen_dir / ".depot", ec)) {
         out_files_dir = chosen_dir.lexically_normal();
-        out_status = "Valid RR3 game data folder (.depot found).";
+        out_status = "Found .depot folder.";
         return true;
     }
     if (std::filesystem::is_directory(chosen_dir / "files" / ".depot", ec)) {
         out_files_dir = (chosen_dir / "files").lexically_normal();
-        out_status = "Valid RR3 game data folder (normalized to files/).";
+        out_status = "Found files/.depot folder.";
         return true;
     }
     if (chosen_dir.filename() == ".depot" && chosen_dir.has_parent_path()) {
         out_files_dir = chosen_dir.parent_path().lexically_normal();
-        out_status = "Valid RR3 game data folder (normalized from .depot).";
+        out_status = "Found .depot folder.";
         return true;
     }
-    out_status = "Selected folder does not contain a .depot subfolder. Choose com.ea.games.r3_row or its files/ folder.";
+    out_status = "Couldn't find a .depot folder in there. Pick com.ea.games.r3_row or its files folder.";
     return false;
 }
 
@@ -882,8 +1289,9 @@ bool ExportUserData(const std::filesystem::path& userdata_dir,
     }
 
     char buf[256]{};
-    std::snprintf(buf, sizeof(buf), "Exported %zu save file(s) (%.1f KB) to %s",
-                  count, static_cast<double>(bytes) / 1024.0, dest_dir.string().c_str());
+    std::snprintf(buf, sizeof(buf), "Exported %zu save %s (%.1f KB) to %s",
+                  count, count == 1 ? "file" : "files",
+                  static_cast<double>(bytes) / 1024.0, dest_dir.string().c_str());
     out_status = buf;
     return true;
 }
@@ -969,7 +1377,9 @@ bool ImportUserData(const std::filesystem::path& src_path,
         }
     }
 
-    out_status = "Imported " + std::to_string(imported_files) + " save file(s) into userdata/doc." + backup_note;
+    out_status = "Imported " + std::to_string(imported_files) +
+                 (imported_files == 1 ? " save file into userdata/doc." : " save files into userdata/doc.") +
+                 backup_note;
     return true;
 }
 
@@ -1121,7 +1531,7 @@ bool ExportSaveFile(const std::filesystem::path& userdata_dir,
     std::error_code ec;
     const auto src_doc = userdata_dir / "doc";
     if (!std::filesystem::is_directory(src_doc, ec)) {
-        out_status = "No save data folder found at " + src_doc.string();
+        out_status = "Couldn't find a save folder at " + src_doc.string();
         return false;
     }
     if (dest_file.has_parent_path()) {
@@ -1129,20 +1539,24 @@ bool ExportSaveFile(const std::filesystem::path& userdata_dir,
     }
 
     if (!HasLowerExt(dest_file, ".zip")) {
-        const auto primary_save = src_doc / "character.2.dat";
+        auto primary_save = src_doc / "character.2.dat";
         if (!std::filesystem::is_regular_file(primary_save, ec)) {
-            out_status = "No character.2.dat save file found yet.";
+            primary_save = src_doc / "character.dat";
+        }
+        if (!std::filesystem::is_regular_file(primary_save, ec)) {
+            out_status = "No save file found yet (character.2.dat or character.dat). Launch the game once first.";
             return false;
         }
         std::filesystem::copy_file(primary_save, dest_file,
                                    std::filesystem::copy_options::overwrite_existing, ec);
         if (ec) {
-            out_status = "Failed exporting save: " + ec.message();
+            out_status = "Couldn't export save: " + ec.message();
             return false;
         }
         auto sz = std::filesystem::file_size(dest_file, ec);
         char buf[256]{};
-        std::snprintf(buf, sizeof(buf), "Exported character.2.dat (%.1f KB) to %s",
+        std::snprintf(buf, sizeof(buf), "Exported %s (%.1f KB) to %s",
+                      primary_save.filename().string().c_str(),
                       static_cast<double>(sz) / 1024.0, dest_file.string().c_str());
         out_status = buf;
         return true;
@@ -1198,7 +1612,7 @@ bool ExportSaveFile(const std::filesystem::path& userdata_dir,
     }
 
     if (entries.empty()) {
-        out_status = "No save files found to export.";
+        out_status = "There aren't any save files to export yet.";
         return false;
     }
 
@@ -1246,8 +1660,9 @@ bool ExportSaveFile(const std::filesystem::path& userdata_dir,
     }
 
     char buf[256]{};
-    std::snprintf(buf, sizeof(buf), "Exported %zu save file(s) (%.1f KB) to %s",
-                  entries.size(), static_cast<double>(zip.size()) / 1024.0, dest_file.string().c_str());
+    std::snprintf(buf, sizeof(buf), "Exported %zu save %s (%.1f KB) to %s",
+                  entries.size(), entries.size() == 1 ? "file" : "files",
+                  static_cast<double>(zip.size()) / 1024.0, dest_file.string().c_str());
     out_status = buf;
     return true;
 }
@@ -1256,7 +1671,7 @@ bool ImportSaveFiles(const std::vector<std::filesystem::path>& src_files,
                      const std::filesystem::path& userdata_dir,
                      std::string& out_status) {
     if (src_files.empty()) {
-        out_status = "No save files selected.";
+        out_status = "Pick at least one save file.";
         return false;
     }
     std::error_code ec;
@@ -1273,7 +1688,7 @@ bool ImportSaveFiles(const std::vector<std::filesystem::path>& src_files,
                               std::filesystem::copy_options::recursive |
                               std::filesystem::copy_options::overwrite_existing, ec);
         if (ec) {
-            out_status = "Aborted import: could not create backup (" + ec.message() + ").";
+            out_status = "Stopped import because the backup failed (" + ec.message() + ").";
             return false;
         }
         backup_note = " Backup saved to " + backup_dir.filename().string() + ".";
@@ -1298,7 +1713,7 @@ bool ImportSaveFiles(const std::vector<std::filesystem::path>& src_files,
             if (c_src != c_dst) {
                 std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
                 if (ec) {
-                    out_status = "Failed copying " + src.filename().string() + ": " + ec.message();
+                    out_status = "Couldn't copy " + src.filename().string() + ": " + ec.message();
                     return false;
                 }
             }
@@ -1306,9 +1721,673 @@ bool ImportSaveFiles(const std::vector<std::filesystem::path>& src_files,
         }
     }
     if (imported == 0) {
-        out_status = "No valid save files were imported.";
+        out_status = "Didn't find any valid save files to import.";
         return false;
     }
-    out_status = "Imported " + std::to_string(imported) + " save file(s)." + backup_note;
+    out_status = "Imported " + std::to_string(imported) +
+                 (imported == 1 ? " save file." : " save files.") + backup_note;
+    return true;
+}
+
+namespace {
+
+std::string ToLowerAscii(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+std::string TrimAscii(std::string s) {
+    auto not_sp = [](unsigned char c) { return c > ' '; };
+    s.erase(s.begin(), std::find_if(s.begin(), s.end(), not_sp));
+    s.erase(std::find_if(s.rbegin(), s.rend(), not_sp).base(), s.end());
+    return s;
+}
+
+bool ExtractZipSingleFile(const std::filesystem::path& zip_path,
+                          const std::string& target_entry,
+                          std::vector<uint8_t>& out_bytes) {
+    out_bytes.clear();
+    std::ifstream in(zip_path, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) return false;
+    const int64_t fsz = static_cast<int64_t>(in.tellg());
+    if (fsz < 22) return false;
+
+    const size_t search_len = static_cast<size_t>(std::min<int64_t>(fsz, 65557));
+    std::vector<uint8_t> tail(search_len);
+    in.seekg(fsz - static_cast<int64_t>(search_len), std::ios::beg);
+    in.read(reinterpret_cast<char*>(tail.data()), static_cast<std::streamsize>(search_len));
+
+    int64_t eocd = -1;
+    if (!FindZipEocd(tail.data(), tail.size(), eocd)) return false;
+
+    const uint16_t count = ReadLe16(tail.data() + eocd + 10);
+    const uint32_t cd_sz = ReadLe32(tail.data() + eocd + 12);
+    const uint32_t cd_off = ReadLe32(tail.data() + eocd + 16);
+    if (static_cast<int64_t>(cd_off) + cd_sz > fsz) return false;
+
+    std::vector<uint8_t> cd(cd_sz);
+    in.seekg(cd_off, std::ios::beg);
+    in.read(reinterpret_cast<char*>(cd.data()), static_cast<std::streamsize>(cd_sz));
+    if (!in.good()) return false;
+
+    size_t pos = 0;
+    for (uint16_t idx = 0; idx < count && pos + 46 <= cd.size(); ++idx) {
+        if (ReadLe32(cd.data() + pos) != 0x02014b50u) break;
+        const uint16_t method = ReadLe16(cd.data() + pos + 10);
+        const uint32_t comp_sz = ReadLe32(cd.data() + pos + 20);
+        const uint32_t uncomp_sz = ReadLe32(cd.data() + pos + 24);
+        const uint16_t name_len = ReadLe16(cd.data() + pos + 28);
+        const uint16_t extra_len = ReadLe16(cd.data() + pos + 30);
+        const uint16_t comment_len = ReadLe16(cd.data() + pos + 32);
+        const uint32_t lfh_off = ReadLe32(cd.data() + pos + 42);
+        if (pos + 46 + name_len > cd.size()) break;
+
+        std::string name(reinterpret_cast<const char*>(cd.data() + pos + 46), name_len);
+        pos += 46 + name_len + extra_len + comment_len;
+        if (name != target_entry) continue;
+
+        uint8_t lfh[30]{};
+        in.seekg(lfh_off, std::ios::beg);
+        in.read(reinterpret_cast<char*>(lfh), sizeof(lfh));
+        if (!in.good() || ReadLe32(lfh) != 0x04034b50u) return false;
+        const int64_t data_off = static_cast<int64_t>(lfh_off) + 30 + ReadLe16(lfh + 26) + ReadLe16(lfh + 28);
+        if (data_off + comp_sz > fsz) return false;
+
+        std::vector<uint8_t> raw(comp_sz);
+        in.seekg(data_off, std::ios::beg);
+        in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(comp_sz));
+        if (!in.good()) return false;
+        if (method == 0) {
+            out_bytes = std::move(raw);
+            return true;
+        }
+        if (method == 8) {
+            return InflateRaw(raw.data(), raw.size(), out_bytes, uncomp_sz);
+        }
+        return false;
+    }
+    return false;
+}
+
+std::string Utf16LeToAscii(const uint8_t* p, size_t u16_len) {
+    std::string out;
+    out.reserve(u16_len);
+    for (size_t i = 0; i < u16_len; ++i) {
+        uint16_t ch = ReadLe16(p + i * 2);
+        out.push_back((ch >= 32 && ch < 127) ? static_cast<char>(ch) : '?');
+    }
+    return out;
+}
+
+void ReadProfileIniFile(const std::filesystem::path& ini_path,
+                        std::string& apk_path,
+                        std::string& readonly_files_dir,
+                        bool& online_mode,
+                        bool& has_online) {
+    has_online = false;
+    std::ifstream in(ini_path);
+    if (!in.is_open()) return;
+    std::string line;
+    while (std::getline(in, line)) {
+        line = TrimAscii(line);
+        if (line.empty() || line[0] == '#' || line[0] == ';' || line[0] == '[') continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        std::string key = TrimAscii(line.substr(0, eq));
+        std::string val = TrimAscii(line.substr(eq + 1));
+        if (key == "apk_path") apk_path = val;
+        else if (key == "readonly_files_dir") readonly_files_dir = val;
+        else if (key == "online_mode") {
+            std::string low = ToLowerAscii(val);
+            online_mode = (low == "1" || low == "true" || low == "yes" || low == "on");
+            has_online = true;
+        }
+    }
+}
+
+} // namespace
+
+ApkManifestInfo DetectApkManifestInfo(const std::filesystem::path& apk_path) {
+    ApkManifestInfo info;
+    std::vector<uint8_t> buf;
+    if (!ExtractZipSingleFile(apk_path, "AndroidManifest.xml", buf)) return info;
+    if (buf.size() < 8 || ReadLe16(buf.data()) != 0x0003u) return info;
+
+    std::vector<std::string> strings;
+    std::vector<uint32_t> res_ids;
+    size_t pos = 8;
+    while (pos + 8 <= buf.size()) {
+        const uint16_t ctype = ReadLe16(buf.data() + pos);
+        const uint16_t hdr_sz = ReadLe16(buf.data() + pos + 2);
+        const uint32_t csz = ReadLe32(buf.data() + pos + 4);
+        if (csz < 8 || hdr_sz < 8 || pos + csz > buf.size()) break;
+
+        if (ctype == 0x0001u && csz >= 28) { // RES_STRING_POOL_TYPE
+            const uint32_t scount = ReadLe32(buf.data() + pos + 8);
+            const uint32_t flags = ReadLe32(buf.data() + pos + 16);
+            const uint32_t soff = ReadLe32(buf.data() + pos + 20);
+            const bool utf8 = (flags & (1u << 8)) != 0;
+            if (static_cast<uint64_t>(hdr_sz) + static_cast<uint64_t>(scount) * 4 <= csz && soff < csz) {
+                strings.reserve(scount);
+                const size_t base = pos + soff;
+                for (uint32_t i = 0; i < scount; ++i) {
+                    const uint32_t off = ReadLe32(buf.data() + pos + hdr_sz + i * 4);
+                    size_t p = base + off;
+                    if (p >= pos + csz) { strings.emplace_back(); continue; }
+                    if (utf8) {
+                        uint8_t b0 = buf[p];
+                        p += (b0 & 0x80) ? 2 : 1;
+                        if (p >= pos + csz) { strings.emplace_back(); continue; }
+                        size_t blen = buf[p];
+                        if (blen & 0x80) {
+                            if (p + 1 >= pos + csz) { strings.emplace_back(); continue; }
+                            blen = ((blen & 0x7Fu) << 8) | buf[p + 1];
+                            p += 2;
+                        } else {
+                            p += 1;
+                        }
+                        if (p + blen <= pos + csz) {
+                            strings.emplace_back(reinterpret_cast<const char*>(buf.data() + p), blen);
+                        } else {
+                            strings.emplace_back();
+                        }
+                    } else {
+                        if (p + 2 > pos + csz) { strings.emplace_back(); continue; }
+                        size_t u16 = ReadLe16(buf.data() + p);
+                        p += 2;
+                        if (u16 & 0x8000u) {
+                            if (p + 2 > pos + csz) { strings.emplace_back(); continue; }
+                            u16 = ((u16 & 0x7FFFu) << 16) | ReadLe16(buf.data() + p);
+                            p += 2;
+                        }
+                        if (p + u16 * 2 <= pos + csz) {
+                            strings.push_back(Utf16LeToAscii(buf.data() + p, u16));
+                        } else {
+                            strings.emplace_back();
+                        }
+                    }
+                }
+            }
+        } else if (ctype == 0x0180u) { // RES_XML_RESOURCE_MAP_TYPE
+            const size_t cnt = (csz - hdr_sz) / 4;
+            res_ids.resize(cnt);
+            for (size_t i = 0; i < cnt; ++i) {
+                res_ids[i] = ReadLe32(buf.data() + pos + hdr_sz + i * 4);
+            }
+        } else if (ctype == 0x0102u && pos + hdr_sz + 20 <= pos + csz) { // RES_XML_START_ELEMENT_TYPE
+            const int32_t name_idx = static_cast<int32_t>(ReadLe32(buf.data() + pos + hdr_sz + 4));
+            const uint16_t attr_start = ReadLe16(buf.data() + pos + hdr_sz + 8);
+            const uint16_t attr_sz = ReadLe16(buf.data() + pos + hdr_sz + 10);
+            const uint16_t attr_cnt = ReadLe16(buf.data() + pos + hdr_sz + 12);
+            if (name_idx >= 0 && static_cast<size_t>(name_idx) < strings.size() && strings[name_idx] == "manifest" &&
+                attr_sz >= 20) {
+                size_t ap = pos + hdr_sz + attr_start;
+                for (uint16_t a = 0; a < attr_cnt && ap + 20 <= pos + csz; ++a, ap += attr_sz) {
+                    const int32_t aname = static_cast<int32_t>(ReadLe32(buf.data() + ap + 4));
+                    const int32_t araw = static_cast<int32_t>(ReadLe32(buf.data() + ap + 8));
+                    const uint8_t atype = buf[ap + 15];
+                    const int32_t adata = static_cast<int32_t>(ReadLe32(buf.data() + ap + 16));
+                    const std::string key = (aname >= 0 && static_cast<size_t>(aname) < strings.size())
+                                                ? strings[aname]
+                                                : std::string();
+                    const uint32_t rid = (aname >= 0 && static_cast<size_t>(aname) < res_ids.size())
+                                             ? res_ids[aname]
+                                             : 0u;
+                    auto str_val = [&]() -> std::string {
+                        if (araw >= 0 && static_cast<size_t>(araw) < strings.size()) return strings[araw];
+                        if (atype == 3 && adata >= 0 && static_cast<size_t>(adata) < strings.size()) return strings[adata];
+                        return {};
+                    };
+                    if (key == "versionName" || rid == 0x0101021cu) {
+                        info.version_name = str_val();
+                    } else if (key == "package") {
+                        info.package_name = str_val();
+                    }
+                }
+                break;
+            }
+        }
+        pos += csz;
+    }
+    return info;
+}
+
+std::string DetectInstalledGameVersion(const PcConfig& cfg) {
+    std::error_code ec;
+    if (!cfg.apk_path.empty() && std::filesystem::is_regular_file(cfg.apk_path, ec)) {
+        const ApkManifestInfo mi = DetectApkManifestInfo(cfg.apk_path);
+        if (!mi.version_name.empty()) {
+            return mi.version_name;
+        }
+    }
+
+    auto extract_dotted_version = [](const std::string& text) -> std::string {
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (!std::isdigit(static_cast<unsigned char>(text[i]))) continue;
+            size_t j = i;
+            int dots = 0;
+            while (j < text.size()) {
+                unsigned char ch = static_cast<unsigned char>(text[j]);
+                if (std::isdigit(ch)) {
+                    ++j;
+                } else if (ch == '.' && j + 1 < text.size() &&
+                           std::isdigit(static_cast<unsigned char>(text[j + 1]))) {
+                    ++dots;
+                    ++j;
+                } else {
+                    break;
+                }
+            }
+            if (dots >= 2 || (dots == 1 && (i > 0 && (text[i - 1] == 'v' || text[i - 1] == 'V')))) {
+                return text.substr(i, j - i);
+            }
+            i = j;
+        }
+        return {};
+    };
+
+    if (!cfg.active_version.empty()) {
+        std::string v = extract_dotted_version(cfg.active_version);
+        if (!v.empty()) return v;
+    }
+    if (!cfg.apk_path.empty()) {
+        std::string v = extract_dotted_version(std::filesystem::path(cfg.apk_path).filename().string());
+        if (!v.empty()) return v;
+    }
+    return "14.0.1";
+}
+
+std::string SanitizeVersionProfileId(const std::string& raw) {
+    std::string out;
+    out.reserve(std::min<size_t>(raw.size(), 48));
+    bool prev_dash = false;
+    for (unsigned char c : raw) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '.' || c == '_') {
+            out.push_back(static_cast<char>(c));
+            prev_dash = false;
+        } else if (c == '-' || c == ' ') {
+            if (!out.empty() && !prev_dash) {
+                out.push_back('-');
+                prev_dash = true;
+            }
+        }
+        if (out.size() >= 48) break;
+    }
+    while (!out.empty() && (out.back() == '-' || out.back() == '.')) out.pop_back();
+    while (!out.empty() && (out.front() == '-' || out.front() == '.')) out.erase(out.begin());
+    if (out.empty() || out == "." || out == "..") return "RR3-Custom";
+    return out;
+}
+
+std::string SuggestVersionProfileId(const std::filesystem::path& apk_path,
+                                    const std::filesystem::path& extracted_so_path) {
+    const std::string sha = extracted_so_path.empty() ? std::string() : ComputeFileSha256Hex(extracted_so_path);
+    const bool exact_14_0_1 = (sha == kExpectedRr3SoSha256);
+    if (!exact_14_0_1 && !extracted_so_path.empty() && IsProjectResurrectionSo(extracted_so_path)) {
+        return "Project-Resurrection";
+    }
+
+    const ApkManifestInfo mi = DetectApkManifestInfo(apk_path);
+    const std::string fname_low = ToLowerAscii(apk_path.filename().string());
+    if (!mi.version_name.empty()) {
+        std::string id = "RR3-v" + mi.version_name;
+        if (fname_low.find("premium") != std::string::npos) {
+            id += "-Premium";
+        } else if (mi.package_name.size() >= 3 &&
+                   mi.package_name.compare(mi.package_name.size() - 3, 3, "_na") == 0) {
+            id += "-NA";
+        } else if (!mi.package_name.empty() && mi.package_name != "com.ea.games.r3_row") {
+            auto dot = mi.package_name.rfind('.');
+            std::string tail = (dot != std::string::npos) ? mi.package_name.substr(dot + 1) : mi.package_name;
+            if (!tail.empty()) id += "-" + tail;
+        } else if (mi.version_name == "14.0.1" && !sha.empty() && !exact_14_0_1) {
+            id += "-Mod";
+        }
+        return SanitizeVersionProfileId(id);
+    }
+
+    if (exact_14_0_1) return "RR3-v14.0.1";
+    return SanitizeVersionProfileId(apk_path.stem().string());
+}
+
+std::vector<VersionProfileInfo> ListVersionProfiles(const std::filesystem::path& base_dir) {
+    std::vector<VersionProfileInfo> list;
+    std::error_code ec;
+
+    const auto versions_root = base_dir / "versions";
+    if (std::filesystem::is_directory(versions_root, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(versions_root, ec)) {
+            if (ec) break;
+            if (!entry.is_directory(ec)) continue;
+            std::string id = entry.path().filename().string();
+            if (id.empty() || id[0] == '.') continue;
+            VersionProfileInfo info;
+            info.id = id;
+            info.display_name = id;
+            info.root_dir = entry.path().lexically_normal();
+            info.userdata_dir = (info.root_dir / "userdata").lexically_normal();
+            info.work_bins_dir = ResolveProfileWorkBinsDir(info.root_dir);
+            info.has_libs = std::filesystem::is_regular_file(info.work_bins_dir / "libRealRacing3.so", ec);
+            bool has_on = false;
+            ReadProfileIniFile(info.root_dir / "profile.ini",
+                               info.apk_path, info.readonly_files_dir, info.online_mode, has_on);
+            list.push_back(std::move(info));
+        }
+    }
+
+    std::sort(list.begin(), list.end(), [](const VersionProfileInfo& a, const VersionProfileInfo& b) {
+        return ToLowerAscii(a.id) < ToLowerAscii(b.id);
+    });
+
+    // Include legacy root userdata/work_bins as "Default (legacy)" if present on disk
+    const auto leg_ud = (base_dir / "userdata").lexically_normal();
+    const auto leg_wb = ResolveProfileWorkBinsDir(base_dir);
+    if (std::filesystem::exists(leg_ud, ec) || std::filesystem::exists(base_dir / "work_bins", ec)) {
+        VersionProfileInfo leg;
+        leg.id = "";
+        leg.display_name = "Default (legacy)";
+        leg.root_dir = base_dir.lexically_normal();
+        leg.userdata_dir = leg_ud;
+        leg.work_bins_dir = leg_wb;
+        leg.is_legacy = true;
+        leg.has_libs = std::filesystem::is_regular_file(leg_wb / "libRealRacing3.so", ec);
+        bool has_on = false;
+        ReadProfileIniFile(leg_ud / "profile.ini",
+                           leg.apk_path, leg.readonly_files_dir, leg.online_mode, has_on);
+        list.push_back(std::move(leg));
+    }
+    return list;
+}
+
+bool SaveVersionProfileMeta(const std::filesystem::path& base_dir,
+                            const std::string& profile_id,
+                            const PcConfig& cfg) {
+    std::error_code ec;
+    std::filesystem::path meta_path;
+    if (profile_id.empty()) {
+        const auto ud = base_dir / "userdata";
+        std::filesystem::create_directories(ud, ec);
+        meta_path = ud / "profile.ini";
+    } else {
+        const std::string safe_id = SanitizeVersionProfileId(profile_id);
+        const auto root = base_dir / "versions" / safe_id;
+        std::filesystem::create_directories(root, ec);
+        meta_path = root / "profile.ini";
+    }
+    std::ofstream out(meta_path, std::ios::trunc);
+    if (!out.is_open()) return false;
+    out << "apk_path=" << cfg.apk_path << "\n"
+        << "readonly_files_dir=" << cfg.readonly_files_dir << "\n"
+        << "online_mode=" << (cfg.online_mode ? "true" : "false") << "\n";
+    return out.good();
+}
+
+bool LoadVersionProfileMeta(const std::filesystem::path& base_dir,
+                            const std::string& profile_id,
+                            PcConfig& cfg) {
+    std::error_code ec;
+    std::filesystem::path meta_ini;
+    if (profile_id.empty()) {
+        cfg.active_version.clear();
+        cfg.userdata_dir = (base_dir / "userdata").lexically_normal().string();
+        cfg.work_bins_dir = ResolveProfileWorkBinsDir(base_dir).string();
+        meta_ini = base_dir / "userdata" / "profile.ini";
+    } else {
+        const std::string safe_id = SanitizeVersionProfileId(profile_id);
+        const auto root = (base_dir / "versions" / safe_id).lexically_normal();
+        cfg.active_version = safe_id;
+        cfg.userdata_dir = (root / "userdata").lexically_normal().string();
+        cfg.work_bins_dir = ResolveProfileWorkBinsDir(root).string();
+        meta_ini = root / "profile.ini";
+    }
+
+    // Always replace path fields from this profile so paths from another version never carry over.
+    if (std::filesystem::is_regular_file(meta_ini, ec)) {
+        std::string apk, ro;
+        bool on = false;
+        bool has_on = false;
+        ReadProfileIniFile(meta_ini, apk, ro, on, has_on);
+        cfg.apk_path = apk;
+        cfg.readonly_files_dir = ro;
+        if (has_on) cfg.online_mode = on;
+    } else {
+        cfg.apk_path.clear();
+        cfg.readonly_files_dir.clear();
+        cfg.online_mode = false;
+    }
+    return true;
+}
+
+bool CreateVersionProfile(const std::filesystem::path& base_dir,
+                          const std::string& raw_name,
+                          PcConfig& cfg,
+                          std::string& out_profile_id,
+                          std::string& out_status) {
+    out_profile_id.clear();
+    const std::string trimmed = TrimAscii(raw_name);
+    if (trimmed.empty()) {
+        out_status = "Type a name first.";
+        return false;
+    }
+    // Require at least one alphanumeric character in the input.
+    bool has_alnum = false;
+    for (unsigned char c : trimmed) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            has_alnum = true;
+            break;
+        }
+    }
+    if (!has_alnum) {
+        out_status = "Use at least one letter or number.";
+        return false;
+    }
+
+    const std::string safe_id = SanitizeVersionProfileId(trimmed);
+    const auto ver_root = (base_dir / "versions" / safe_id).lexically_normal();
+    std::error_code ec;
+    if (std::filesystem::exists(ver_root, ec)) {
+        out_status = "Version '" + safe_id + "' already exists.";
+        return false;
+    }
+
+    const auto ud = (ver_root / "userdata").lexically_normal();
+    const auto wb = (ver_root / "work_bins" / "lib" / "arm64-v8a").lexically_normal();
+    std::filesystem::create_directories(ud, ec);
+    if (ec) {
+        out_status = "Could not create version folder: " + ec.message();
+        return false;
+    }
+    std::filesystem::create_directories(wb, ec);
+    if (ec) {
+        out_status = "Could not create work_bins folder: " + ec.message();
+        return false;
+    }
+
+    cfg.active_version = safe_id;
+    cfg.userdata_dir = ud.string();
+    cfg.work_bins_dir = wb.string();
+    cfg.apk_path.clear();
+    cfg.readonly_files_dir.clear();
+    cfg.online_mode = false;
+    SaveVersionProfileMeta(base_dir, safe_id, cfg);
+
+    out_profile_id = safe_id;
+    out_status = "Created versions/" + safe_id + "/";
+    return true;
+}
+
+bool DeleteVersionProfile(const std::filesystem::path& base_dir,
+                          const std::string& profile_id,
+                          const std::filesystem::path& readonly_files_dir,
+                          std::string& out_status) {
+    if (profile_id.empty()) {
+        return ClearPortRuntimeFolders(base_dir / "userdata",
+                                       base_dir / "work_bins" / "lib" / "arm64-v8a",
+                                       readonly_files_dir,
+                                       out_status);
+    }
+
+    const std::string safe_id = SanitizeVersionProfileId(profile_id);
+    const auto versions_root = (base_dir / "versions").lexically_normal();
+    const auto target = (versions_root / safe_id).lexically_normal();
+    std::error_code ec;
+    if (!std::filesystem::exists(target, ec)) {
+        out_status = "Version folder '" + safe_id + "' is already gone.";
+        return true;
+    }
+
+    const auto c_root = std::filesystem::weakly_canonical(versions_root, ec);
+    const auto c_tgt = std::filesystem::weakly_canonical(target, ec);
+    if (c_root.empty() || c_tgt.empty() ||
+        c_tgt.wstring().rfind(c_root.wstring(), 0) != 0 ||
+        PathEqualsNoCase(c_tgt, c_root)) {
+        out_status = "Blocked invalid folder path.";
+        return false;
+    }
+    if (!readonly_files_dir.empty()) {
+        const auto c_ro = std::filesystem::weakly_canonical(readonly_files_dir, ec);
+        if (!c_ro.empty() && PathEqualsNoCase(c_tgt, c_ro)) {
+            out_status = "Won't delete your read-only game data folder.";
+            return false;
+        }
+    }
+
+    std::filesystem::remove_all(target, ec);
+    if (ec) {
+        out_status = "Couldn't delete version '" + safe_id + "': " + ec.message();
+        return false;
+    }
+    out_status = "Deleted versions/" + safe_id + ".";
+    return true;
+}
+
+bool ExtractApkToVersionProfile(const std::filesystem::path& apk_path,
+                                const std::filesystem::path& base_dir,
+                                PcConfig& cfg,
+                                std::string& out_profile_id,
+                                std::string& out_status) {
+    out_profile_id.clear();
+    std::error_code ec;
+    const auto staging_root = base_dir / "versions" / ".staging";
+    const auto staging_arm64 = staging_root / "lib" / "arm64-v8a";
+    std::filesystem::remove_all(staging_root, ec);
+
+    std::string ext_status;
+    if (!ExtractArm64LibsFromApk(apk_path, staging_arm64, ext_status)) {
+        std::filesystem::remove_all(staging_root, ec);
+        out_status = ext_status;
+        return false;
+    }
+
+    const auto staged_so = staging_arm64 / "libRealRacing3.so";
+    const std::string suggested_id = SuggestVersionProfileId(apk_path, staged_so);
+    const bool is_prr = (ComputeFileSha256Hex(staged_so) != kExpectedRr3SoSha256) &&
+                        IsProjectResurrectionSo(staged_so);
+
+    // Choose target profile:
+    // - On legacy root (active_version empty): use auto-named versions/<suggested_id>/.
+    // - On an empty named profile (e.g. just created via New): extract straight into active_version.
+    // - On an already populated auto-named profile when extracting a different build: switch to
+    //   versions/<suggested_id>/ without touching the previous profile's profile.ini.
+    // - Otherwise (custom snapshot name or updating the same version): extract into active_version.
+    const std::string prev_active = cfg.active_version;
+    std::string prev_saved_apk;
+    std::string prev_saved_ro;
+    bool prev_saved_online = false;
+    bool prev_has_online = false;
+    if (!prev_active.empty()) {
+        ReadProfileIniFile(base_dir / "versions" / prev_active / "profile.ini",
+                           prev_saved_apk, prev_saved_ro, prev_saved_online, prev_has_online);
+    }
+
+    std::string profile_id = suggested_id;
+    if (!prev_active.empty()) {
+        const auto cur_bins = ResolveProfileWorkBinsDir(base_dir / "versions" / prev_active);
+        const auto cur_so = cur_bins / "libRealRacing3.so";
+        if (!std::filesystem::is_regular_file(cur_so, ec)) {
+            profile_id = prev_active;
+        } else {
+            const std::string prev_auto = SuggestVersionProfileId(prev_saved_apk, cur_so);
+            if (prev_active == prev_auto && suggested_id != prev_auto) {
+                profile_id = suggested_id;
+            } else {
+                profile_id = prev_active;
+            }
+        }
+    }
+
+    const bool staged_is_arm32 = IsArm32ElfFile(staged_so);
+    const auto ver_root = (base_dir / "versions" / profile_id).lexically_normal();
+    const auto dst_abi = (ver_root / "work_bins" / "lib" / (staged_is_arm32 ? "armeabi-v7a" : "arm64-v8a")).lexically_normal();
+    const auto other_abi = (ver_root / "work_bins" / "lib" / (staged_is_arm32 ? "arm64-v8a" : "armeabi-v7a")).lexically_normal();
+    const auto dst_ud = (ver_root / "userdata").lexically_normal();
+    std::filesystem::remove_all(other_abi, ec);
+    std::filesystem::remove_all(dst_abi, ec);
+    std::filesystem::create_directories(dst_abi, ec);
+    std::filesystem::create_directories(dst_ud, ec);
+
+    for (const auto& entry : std::filesystem::directory_iterator(staging_arm64, ec)) {
+        if (ec || !entry.is_regular_file(ec)) continue;
+        std::filesystem::copy_file(entry.path(), dst_abi / entry.path().filename(),
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            std::filesystem::remove_all(staging_root, ec);
+            out_status = "Failed moving extracted library into versions/" + profile_id + ": " + ec.message();
+            return false;
+        }
+    }
+    std::filesystem::remove_all(staging_root, ec);
+
+    // Never write back to prev_active's profile.ini here; cfg already holds the new APK path.
+    const bool switching_profile = (profile_id != prev_active);
+    const bool target_has_meta = std::filesystem::is_regular_file(ver_root / "profile.ini", ec);
+    if (switching_profile) {
+        const std::string pending_ro = cfg.readonly_files_dir;
+        if (target_has_meta) {
+            LoadVersionProfileMeta(base_dir, profile_id, cfg);
+        } else {
+            cfg.active_version = profile_id;
+            cfg.userdata_dir = dst_ud.string();
+            cfg.work_bins_dir = dst_abi.string();
+            if (is_prr) {
+                cfg.readonly_files_dir.clear();
+                cfg.online_mode = true;
+            } else if (!prev_saved_ro.empty() && _stricmp(pending_ro.c_str(), prev_saved_ro.c_str()) == 0) {
+                // Do not carry another version's data folder over to a brand new profile.
+                cfg.readonly_files_dir.clear();
+            } else {
+                cfg.readonly_files_dir = pending_ro;
+            }
+        }
+    } else {
+        cfg.active_version = profile_id;
+        cfg.userdata_dir = dst_ud.string();
+        cfg.work_bins_dir = dst_abi.string();
+        if (is_prr && cfg.readonly_files_dir.empty()) {
+            cfg.online_mode = true;
+        }
+    }
+
+    cfg.apk_path = apk_path.string();
+    if (is_prr) {
+        cfg.online_mode = true;
+    }
+
+    std::string dep_st;
+    EnsureDepotOverlayConsistent(cfg.readonly_files_dir, cfg.userdata_dir, dep_st);
+    std::string res_st;
+    const bool res_ok = EnsureApkResExtracted(cfg.apk_path, cfg.readonly_files_dir, cfg.userdata_dir, res_st);
+
+    SaveVersionProfileMeta(base_dir, profile_id, cfg);
+    out_profile_id = profile_id;
+
+    out_status = ext_status;
+    if (res_ok && !res_st.empty()) {
+        out_status += "\n" + res_st;
+    }
+    out_status += "\n\nSaved to versions/" + profile_id + "/.";
+    out_status += "\nYou can switch between builds anytime from the Version dropdown.";
     return true;
 }

@@ -36,6 +36,14 @@ bool IsDevBuildDir(const std::filesystem::path& exe_dir) {
 }
 
 std::filesystem::path ResolveBaseDir() {
+    // The macOS app bundle lives in /Applications (read-only), so the launcher
+    // points the base dir at ~/Library/Application Support instead. main()
+    // derives this from the --config path before loading the config.
+#ifdef __APPLE__
+    if (const char* override_dir = std::getenv("RR3_PORT_BASE_DIR")) {
+        if (override_dir && *override_dir) return std::filesystem::path(override_dir);
+    }
+#endif
     auto exe_dir = GetExecutableDir();
     if (IsDevBuildDir(exe_dir)) {
         return (exe_dir / "..").lexically_normal();
@@ -63,6 +71,10 @@ std::filesystem::path GetExecutableDir() {
     return std::filesystem::current_path(ec);
 }
 
+std::filesystem::path GetPortBaseDir() {
+    return ResolveBaseDir();
+}
+
 std::filesystem::path ResolveDefaultConfigPath() {
     auto exe_dir = GetExecutableDir();
     std::error_code ec;
@@ -80,11 +92,42 @@ void ApplyPortableDefaultPaths(PcConfig& cfg) {
     const auto base_dir = ResolveBaseDir();
     std::error_code ec;
 
+    auto resolve_bins = [&](const std::filesystem::path& root) -> std::filesystem::path {
+        const auto p64 = (root / "work_bins" / "lib" / "arm64-v8a").lexically_normal();
+        const auto p32 = (root / "work_bins" / "lib" / "armeabi-v7a").lexically_normal();
+        if (std::filesystem::is_regular_file(p64 / "libRealRacing3.so", ec)) return p64;
+        if (std::filesystem::is_regular_file(p32 / "libRealRacing3.so", ec)) return p32;
+        return p64;
+    };
+
+    if (!cfg.active_version.empty()) {
+        // Guard against unsafe path traversal in active_version
+        bool safe = (cfg.active_version != "." && cfg.active_version != "..");
+        for (char c : cfg.active_version) {
+            if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' ||
+                c == '"' || c == '<' || c == '>' || c == '|') {
+                safe = false;
+                break;
+            }
+        }
+        if (safe) {
+            const auto ver_root = (base_dir / "versions" / cfg.active_version).lexically_normal();
+            cfg.userdata_dir = (ver_root / "userdata").lexically_normal().string();
+            cfg.work_bins_dir = resolve_bins(ver_root).string();
+        } else {
+            cfg.active_version.clear();
+        }
+    }
+
     if (cfg.userdata_dir.empty()) {
         cfg.userdata_dir = (base_dir / "userdata").lexically_normal().string();
     }
     if (cfg.work_bins_dir.empty()) {
-        cfg.work_bins_dir = (base_dir / "work_bins" / "lib" / "arm64-v8a").lexically_normal().string();
+        cfg.work_bins_dir = resolve_bins(base_dir).string();
+    }
+    // Only auto-discover legacy root data/APK paths when no versioned profile is active.
+    if (!cfg.active_version.empty()) {
+        return;
     }
     if (cfg.readonly_files_dir.empty()) {
         const std::filesystem::path candidates[] = {
@@ -265,7 +308,7 @@ WindowGeometry ComputeSafeWindowGeometry(WindowMode mode,
     int w = req_w;
     int h = req_h;
     if (w <= 0 || h <= 0) {
-        // Auto-detect: fit a clean 16:9 landscape window at ~90% of usable screen bounds.
+        // Default size: 16:9 landscape at ~90% of usable screen area.
         double avail_w = std::max(640.0, max_w * 0.90);
         double avail_h = std::max(360.0, max_h * 0.90);
         double aspect = 16.0 / 9.0;
@@ -309,6 +352,13 @@ PcConfig LoadConfig(const std::filesystem::path& path) {
     }
     bool explicit_window_mode = false;
     bool explicit_quality = false;
+    bool explicit_brake_2 = false;
+    std::string legacy_handbrake;
+    auto parse_opt_key = [](const std::string& v) -> std::string {
+        std::string low = ToLower(Trim(v));
+        if (low.empty() || low == "none" || low == "unbound" || low == "-") return {};
+        return v;
+    };
     std::string line;
     while (std::getline(in, line)) {
         auto hash = line.find_first_of("#;");
@@ -325,7 +375,11 @@ PcConfig LoadConfig(const std::filesystem::path& path) {
         }
         std::string key = Trim(line.substr(0, eq));
         std::string val = Trim(line.substr(eq + 1));
-        if (val.empty()) continue;
+        const bool allow_empty =
+            key == "key_throttle_2" || key == "key_brake_2" || key == "key_left_2" ||
+            key == "key_right_2" || key == "key_camera_2" || key == "key_rear_view_2" ||
+            key == "key_pause_2" || key == "active_version" || key == "readonly_files_dir";
+        if (val.empty() && !allow_empty) continue;
         try {
             if (key == "width") {
                 int v = std::stoi(val);
@@ -357,16 +411,33 @@ PcConfig LoadConfig(const std::filesystem::path& path) {
             } else if (key == "android_tv_mode") cfg.android_tv_mode = ParseBool(val);
             else if (key == "steer_ramp_rate") cfg.steer_ramp_rate = std::clamp(std::stof(val), 0.5f, 20.0f);
             else if (key == "steer_return_rate") cfg.steer_return_rate = std::clamp(std::stof(val), 0.5f, 30.0f);
+            else if (key == "mouse_wheel_scroll") cfg.mouse_wheel_scroll = ParseBool(val);
+            else if (key == "mouse_steering") cfg.mouse_steering = ParseBool(val);
+            else if (key == "mouse_steer_sensitivity") cfg.mouse_steer_sensitivity = std::clamp(std::stof(val), 0.2f, 3.0f);
+            else if (key == "gamepad_deadzone") cfg.gamepad_deadzone = std::clamp(std::stof(val), 0.0f, 0.40f);
+            else if (key == "gamepad_sensitivity") cfg.gamepad_sensitivity = std::clamp(std::stof(val), 0.5f, 2.5f);
+            else if (key == "gamepad_rumble") cfg.gamepad_rumble = ParseBool(val);
+            else if (key == "gamepad_rumble_strength") cfg.gamepad_rumble_strength = std::clamp(std::stof(val), 0.0f, 1.0f);
             else if (key == "key_throttle") cfg.key_throttle = val;
+            else if (key == "key_throttle_2") cfg.key_throttle_2 = parse_opt_key(val);
             else if (key == "key_brake") cfg.key_brake = val;
-            else if (key == "key_left") cfg.key_left = val;
+            else if (key == "key_brake_2") {
+                cfg.key_brake_2 = parse_opt_key(val);
+                explicit_brake_2 = true;
+            } else if (key == "key_left") cfg.key_left = val;
+            else if (key == "key_left_2") cfg.key_left_2 = parse_opt_key(val);
             else if (key == "key_right") cfg.key_right = val;
-            else if (key == "key_handbrake") cfg.key_handbrake = val;
+            else if (key == "key_right_2") cfg.key_right_2 = parse_opt_key(val);
+            else if (key == "key_handbrake") legacy_handbrake = parse_opt_key(val);
             else if (key == "key_camera") cfg.key_camera = val;
+            else if (key == "key_camera_2") cfg.key_camera_2 = parse_opt_key(val);
             else if (key == "key_rear_view") cfg.key_rear_view = val;
+            else if (key == "key_rear_view_2") cfg.key_rear_view_2 = parse_opt_key(val);
             else if (key == "key_confirm") cfg.key_confirm = val;
             else if (key == "key_back") cfg.key_back = val;
             else if (key == "key_pause") cfg.key_pause = val;
+            else if (key == "key_pause_2") cfg.key_pause_2 = parse_opt_key(val);
+            else if (key == "active_version") cfg.active_version = val;
             else if (key == "apk_path") cfg.apk_path = val;
             else if (key == "readonly_files_dir") cfg.readonly_files_dir = val;
             else if (key == "userdata_dir") cfg.userdata_dir = val;
@@ -375,9 +446,15 @@ PcConfig LoadConfig(const std::filesystem::path& path) {
             else if (key == "auto_install_updates") cfg.auto_install_updates = ParseBool(val);
             else if (key == "skipped_update_version") cfg.skipped_update_version = val;
             else if (key == "online_mode") cfg.online_mode = ParseBool(val);
+            else if (key == "discord_rpc") cfg.discord_rpc = ParseBool(val);
+            else if (key == "discord_app_id") cfg.discord_app_id = val;
+            else if (key == "ui_theme") cfg.ui_theme = val;
         } catch (const std::exception&) {
             // Keep default value on malformed numeric INI entry
         }
+    }
+    if (!explicit_brake_2 && !legacy_handbrake.empty()) {
+        cfg.key_brake_2 = legacy_handbrake;
     }
     if (!explicit_window_mode) {
         if (cfg.fullscreen) cfg.window_mode = WindowMode::Fullscreen;
@@ -427,16 +504,29 @@ bool SaveConfig(const std::filesystem::path& path, const PcConfig& cfg) {
         << "android_tv_mode=" << (cfg.android_tv_mode ? "true" : "false") << "\n"
         << "steer_ramp_rate=" << cfg.steer_ramp_rate << "\n"
         << "steer_return_rate=" << cfg.steer_return_rate << "\n"
+        << "mouse_wheel_scroll=" << (cfg.mouse_wheel_scroll ? "true" : "false") << "\n"
+        << "mouse_steering=" << (cfg.mouse_steering ? "true" : "false") << "\n"
+        << "mouse_steer_sensitivity=" << cfg.mouse_steer_sensitivity << "\n"
+        << "gamepad_deadzone=" << cfg.gamepad_deadzone << "\n"
+        << "gamepad_sensitivity=" << cfg.gamepad_sensitivity << "\n"
+        << "gamepad_rumble=" << (cfg.gamepad_rumble ? "true" : "false") << "\n"
+        << "gamepad_rumble_strength=" << cfg.gamepad_rumble_strength << "\n"
         << "key_throttle=" << cfg.key_throttle << "\n"
+        << "key_throttle_2=" << (cfg.key_throttle_2.empty() ? "None" : cfg.key_throttle_2) << "\n"
         << "key_brake=" << cfg.key_brake << "\n"
+        << "key_brake_2=" << (cfg.key_brake_2.empty() ? "None" : cfg.key_brake_2) << "\n"
         << "key_left=" << cfg.key_left << "\n"
+        << "key_left_2=" << (cfg.key_left_2.empty() ? "None" : cfg.key_left_2) << "\n"
         << "key_right=" << cfg.key_right << "\n"
-        << "key_handbrake=" << cfg.key_handbrake << "\n"
+        << "key_right_2=" << (cfg.key_right_2.empty() ? "None" : cfg.key_right_2) << "\n"
         << "key_camera=" << cfg.key_camera << "\n"
+        << "key_camera_2=" << (cfg.key_camera_2.empty() ? "None" : cfg.key_camera_2) << "\n"
         << "key_rear_view=" << cfg.key_rear_view << "\n"
+        << "key_rear_view_2=" << (cfg.key_rear_view_2.empty() ? "None" : cfg.key_rear_view_2) << "\n"
         << "key_confirm=" << cfg.key_confirm << "\n"
         << "key_back=" << cfg.key_back << "\n"
         << "key_pause=" << cfg.key_pause << "\n"
+        << "key_pause_2=" << (cfg.key_pause_2.empty() ? "None" : cfg.key_pause_2) << "\n"
         << "\n[updates]\n"
         << "auto_check_updates=" << (cfg.auto_check_updates ? "true" : "false") << "\n"
         << "auto_install_updates=" << (cfg.auto_install_updates ? "true" : "false") << "\n";
@@ -445,11 +535,21 @@ bool SaveConfig(const std::filesystem::path& path, const PcConfig& cfg) {
     }
     out << "\n[network]\n"
         << "# online_mode: true enables Cloudcell HTTP and sockets (needed for Project Resurrection online)\n"
-        << "online_mode=" << (cfg.online_mode ? "true" : "false") << "\n";
+        << "online_mode=" << (cfg.online_mode ? "true" : "false") << "\n"
+        << "\n[discord]\n"
+        << "discord_rpc=" << (cfg.discord_rpc ? "true" : "false") << "\n";
+    if (!cfg.discord_app_id.empty()) {
+        out << "discord_app_id=" << cfg.discord_app_id << "\n";
+    }
+    if (!cfg.ui_theme.empty()) {
+        out << "\n[ui]\n"
+            << "ui_theme=" << cfg.ui_theme << "\n";
+    }
 
-    if (!cfg.apk_path.empty() || !cfg.readonly_files_dir.empty() ||
+    if (!cfg.active_version.empty() || !cfg.apk_path.empty() || !cfg.readonly_files_dir.empty() ||
         !cfg.userdata_dir.empty() || !cfg.work_bins_dir.empty()) {
         out << "\n[paths]\n";
+        if (!cfg.active_version.empty()) out << "active_version=" << cfg.active_version << "\n";
         if (!cfg.apk_path.empty()) out << "apk_path=" << cfg.apk_path << "\n";
         if (!cfg.readonly_files_dir.empty()) out << "readonly_files_dir=" << cfg.readonly_files_dir << "\n";
         if (!cfg.userdata_dir.empty()) out << "userdata_dir=" << cfg.userdata_dir << "\n";

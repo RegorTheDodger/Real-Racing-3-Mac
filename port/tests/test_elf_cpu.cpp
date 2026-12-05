@@ -89,6 +89,17 @@ void TestSvcThunkAndReentrancy() {
     uint64_t result = cpu.CallGuest(outer_fn, {5, 7, svc_stub});
     CHECK(result == 137);
 
+    // Verify live code patching + InvalidateCodeRange on ARM64
+    uint64_t patch64 = AllocCode({0x91001c00u, 0xd65f03c0u}); // add x0, x0, #7; ret
+    CHECK(cpu.CallGuest(patch64, {10}) == 17);
+    *reinterpret_cast<uint32_t*>(patch64) = 0xd65f03c0u; // ret
+    cpu.InvalidateCodeRange(patch64, 4);
+    CHECK(cpu.CallGuest(patch64, {10}) == 10);
+    *reinterpret_cast<uint32_t*>(patch64) = 0x91001c00u; // restore add x0, x0, #7
+    cpu.InvalidateCodeRange(patch64, 4);
+    CHECK(cpu.CallGuest(patch64, {10}) == 17);
+    VirtualFree(reinterpret_cast<void*>(patch64), 0, MEM_RELEASE);
+
     VirtualFree(reinterpret_cast<void*>(inner_fn), 0, MEM_RELEASE);
     VirtualFree(reinterpret_cast<void*>(outer_fn), 0, MEM_RELEASE);
     std::printf("  [PASS] test_svc_thunk_and_reentrancy (result=%llu)\n",
@@ -137,12 +148,84 @@ bool TestElfLoadRealLibs() {
                 rr3->sha256_hex.c_str(), rr3->init_array.size(), unresolved.size());
     return true;
 }
+
+void TestArm32JitThumbCp15AndReentrancy() {
+    CpuRuntime cpu(GuestArch::Arm32);
+    cpu.EnsureThreadInit();
+
+    // ARM32 helper in low-4GB arena: read TPIDRURO stack canary at [tls + 0x14]
+    // mrc p15, 0, r0, c13, c0, 3 -> 0xee1d0f70
+    // ldr r0, [r0, #0x14]        -> 0xe5900014
+    // bx lr                      -> 0xe12fff1e
+    void* arm_mem = cpu.AllocVirtual(4096);
+    CHECK(arm_mem != nullptr);
+    const uint32_t arm_code[] = {0xee1d0f70u, 0xe5900014u, 0xe12fff1eu};
+    std::memcpy(arm_mem, arm_code, sizeof(arm_code));
+    uint64_t canary = cpu.CallGuest(reinterpret_cast<uint64_t>(arm_mem));
+    uint64_t tpidr = cpu.CurrentThreadTpidr();
+    CHECK(tpidr != 0 && tpidr < 0x100000000ull);
+    uint32_t expected = *reinterpret_cast<uint32_t*>(tpidr + 0x14);
+    CHECK(canary != 0 && static_cast<uint32_t>(canary) == expected);
+
+    // Thumb-2 inner function: f(r0, r1) = r0 + r1 + 5
+    // adds r0, r0, r1 -> 0x1840
+    // adds r0, #5     -> 0x3005
+    // bx lr           -> 0x4770
+    auto* thumb_mem = reinterpret_cast<uint16_t*>(static_cast<uint8_t*>(arm_mem) + 64);
+    thumb_mem[0] = 0x1840u;
+    thumb_mem[1] = 0x3005u;
+    thumb_mem[2] = 0x4770u;
+    uint64_t thumb_fn = reinterpret_cast<uint64_t>(thumb_mem) | 1ull;
+    CHECK(cpu.CallGuest(thumb_fn, {10, 20}) == 35);
+
+    // SVC thunk exercising re-entrancy + AAPCS32 softfp float and 8-byte aligned int64 args
+    uint64_t observed_u64 = 0;
+    uint64_t svc_stub = cpu.AllocateSvcStub("arm32_reentrant", [&](CpuContext& ctx) {
+        auto a = ctx.Args();
+        int32_t i0 = static_cast<int32_t>(a.NextU32());
+        float f1 = a.NextF32();
+        observed_u64 = a.NextU64();
+        uint64_t sub = cpu.CallGuest(thumb_fn, {static_cast<uint64_t>(i0), static_cast<uint64_t>(static_cast<int>(f1 * 10.0f))});
+        ctx.SetU64Ret(sub + (observed_u64 & 0xFFFFFFFFull) + (observed_u64 >> 32));
+    });
+    uint64_t r = cpu.CallGuestTyped(svc_stub, {
+        GuestCallArg::U32(7),
+        GuestCallArg::F32(1.5f),
+        GuestCallArg::U64(0x0000000200000010ull),
+    });
+    // thumb_fn(7, 15) = 27; + 0x10 + 0x2 = 45
+    CHECK(observed_u64 == 0x0000000200000010ull);
+    CHECK(r == 45);
+
+    // Verify live code patching + InvalidateCodeRange on ARM32 (toggle add #7 vs early bx lr)
+    auto* patch_arm = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(arm_mem) + 128);
+    patch_arm[0] = 0xe2800007u; // add r0, r0, #7
+    patch_arm[1] = 0xe12fff1eu; // bx lr
+    uint64_t patch_va = reinterpret_cast<uint64_t>(patch_arm);
+    CHECK(cpu.CallGuest(patch_va, {10}) == 17);
+    patch_arm[0] = 0xe12fff1eu; // bx lr (early return)
+    cpu.InvalidateCodeRange(patch_va, 4);
+    CHECK(cpu.CallGuest(patch_va, {10}) == 10);
+    patch_arm[0] = 0xe2800007u; // restore add r0, r0, #7
+    cpu.InvalidateCodeRange(patch_va, 4);
+    CHECK(cpu.CallGuest(patch_va, {10}) == 17);
+
+    cpu.FreeVirtual(arm_mem);
+    std::printf("  [PASS] test_arm32_jit_thumb_cp15_and_reentrancy (canary=0x%08x)\n", expected);
+}
 } // namespace
 
 int main() {
     TestTpidrCanaryAndCall();
     TestSvcThunkAndReentrancy();
     const bool real_libs = TestElfLoadRealLibs();
+#ifdef __APPLE__
+    // Darwin reserves the low 4 GB in 64-bit processes, so the ARMv7 arena
+    // cannot be identity-mapped here. The Windows build still covers this.
+    std::printf("  [SKIP] test_arm32_jit_thumb_cp15_and_reentrancy (macOS reserves the low 4 GB)\n");
+#else
+    TestArm32JitThumbCp15AndReentrancy();
+#endif
     std::printf("test_elf_cpu ALL PASSED%s\n",
                 real_libs ? "" : " (1 skipped - see [SKIP] above)");
     return 0;

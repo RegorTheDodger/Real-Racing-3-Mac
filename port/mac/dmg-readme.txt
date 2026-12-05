@@ -1,6 +1,24 @@
 Real Racing 3 — Apple Silicon macOS port (v@VERSION@)
 =====================================================
 
+WHAT'S NEW IN v@VERSION@
+-----------------------
+This build syncs with PythonnXD's PC port through upstream v1.4.0 and credits the
+original author in the launcher's About panel.
+
+* Game version profiles (New... / Open / Delete): each profile keeps its own
+  extracted libraries, APK, data folder and saves, so several RR3 builds can live
+  side by side.
+* Two key bindings per action, plus mouse steering (sensitivity + wheel scroll)
+  and gamepad deadzone / sensitivity / rumble.
+* Clear data... removes saves and extracted libraries only - never your APK or
+  your com.ea.games.r3_row folder.
+* Discord Rich Presence, draw distance, text outlines, stock 7.6.0 and Project
+  Resurrection APK detection, and automatic GPU-pack detection.
+* ARMv7 note: upstream v1.4.0 added armeabi-v7a support, but macOS cannot run it
+  (Darwin reserves the low 4 GB that 32-bit guest code must map into). Use an
+  arm64-v8a APK here; ARMv7 works in the Windows/Linux port.
+
 1. Drag "Real Racing 3" into the Applications folder (the shortcut in this window).
 
 2. Launch it. On first run the launcher asks for two things you must supply yourself.
@@ -26,9 +44,10 @@ Real Racing 3 — Apple Silicon macOS port (v@VERSION@)
 
 3. Press LAUNCH. No account, no online services required.
 
-   The launcher's Motion blur row (Off / Low / Medium / High) is off by default. The
-   launcher also checks GitHub for a newer DMG at startup and offers a download link;
-   set auto_check_updates=false in the config if you would rather it did not.
+   The launcher also handles game version profiles, dual key bindings, mouse and
+   gamepad tuning, Discord Rich Presence and save import/export. Motion blur is in
+   Graphics (Off by default). It checks GitHub for a newer DMG at startup and offers
+   a download link; set auto_check_updates=false in the config to silence that.
 
 Project Resurrection's data pack ships an UNLOCKED save that the game copies in on
 first launch, so every series, car and upgrade is there from the start. Deleting

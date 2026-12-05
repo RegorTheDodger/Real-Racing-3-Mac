@@ -108,7 +108,8 @@ ninja -C build-mac
 ```
 
 The launcher's **Motion blur** row (Off / Low / Medium / High) is saved as
-`motion_blur=` in the config. It defaults to Off; the effect is a quarter-resolution
+`motion_blur=` in the config, alongside draw distance, the profile name, secondary keys,
+mouse and gamepad settings. It defaults to Off; the effect is a quarter-resolution
 radial blur composited over the sharp frame, gated by frame-to-frame change so static
 menus, loading screens and fades stay sharp.
 
@@ -253,9 +254,20 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
   offers the new `.dmg` (Download / Later / Skip This Version); `--check-update` does the
   same from the terminal. Installation is still manual. Set `auto_check_updates=false`
   in the config to silence the startup check.
+* Upstream v1.4.0 added ARMv7 (`armeabi-v7a`) guest support. The shared CPU and VFS code
+  carries it (and its tests are compiled), but macOS cannot run it: `Low4GbArena` needs an
+  identity-mapped region in the low 4 GB, and Darwin reserves that range. The runtime
+  detects an ARMv7 APK and exits with a clear message before the arena is created; the
+  Windows and Linux builds keep full ARMv7 support. Use an `arm64-v8a` APK on macOS.
+* The launcher now follows upstream v1.3.1/v1.4.0's feature set in a single scrollable
+  AppKit window: version profiles (`versions/<name>/` with per-profile userdata,
+  libraries, APK and data folder), dual key bindings, mouse steering, gamepad deadzone/
+  sensitivity/rumble, clear-data, Discord Rich Presence and the About/credits panel. On
+  macOS Discord IPC is a UNIX socket under `$TMPDIR` instead of a named pipe. Version
+  profiles sit next to the config file (`--config` parent, or `RR3_PORT_BASE_DIR`).
 * The binary is a plain executable. `./mac/make_app.sh --portable <dir>` wraps it in a
   `Real Racing 3.app` (icon, ANGLE dylibs, launcher script) suitable for shipping in the
-  v1.2 `.dmg`; the bundled launcher keeps its config in
+  v1.4.1 `.dmg`; the bundled launcher keeps its config in
   `~/Library/Application Support/Real Racing 3`. `./mac/make_app.sh` with no arguments
   installs a dev-tuned copy into `/Applications` that reuses `run/rr3_pc.ini`. The bundle
   is ad-hoc signed, not notarized.

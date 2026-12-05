@@ -506,7 +506,7 @@ bool DownloadFileWithProgress(const std::string& url,
     uc.dwExtraInfoLength = static_cast<DWORD>(std::size(extra_buf));
     if (!WinHttpCrackUrl(wurl.c_str(), static_cast<DWORD>(wurl.size()), 0, &uc) ||
         uc.nScheme != INTERNET_SCHEME_HTTPS) {
-        out_error = "Invalid HTTPS download URL.";
+        out_error = "Download link isn't valid HTTPS.";
         return false;
     }
     std::wstring req_path(path_buf);
@@ -514,7 +514,7 @@ bool DownloadFileWithProgress(const std::string& url,
 
     HINTERNET h_sess = OpenHttpSession(std::string("RealRacing3-PC-Port/") + kPortVersion);
     if (!h_sess) {
-        out_error = "Could not initialize Windows HTTP client.";
+        out_error = "Couldn't start Windows networking.";
         return false;
     }
     WinHttpSetTimeouts(h_sess, 10000, 10000, 30000, 30000);
@@ -522,7 +522,7 @@ bool DownloadFileWithProgress(const std::string& url,
     HINTERNET h_conn = WinHttpConnect(h_sess, host_buf, uc.nPort, 0);
     if (!h_conn) {
         WinHttpCloseHandle(h_sess);
-        out_error = "Could not connect to download host.";
+        out_error = "Couldn't connect to GitHub.";
         return false;
     }
 
@@ -532,7 +532,7 @@ bool DownloadFileWithProgress(const std::string& url,
     if (!h_req) {
         WinHttpCloseHandle(h_conn);
         WinHttpCloseHandle(h_sess);
-        out_error = "Could not open download request.";
+        out_error = "Couldn't start the download.";
         return false;
     }
 
@@ -546,7 +546,7 @@ bool DownloadFileWithProgress(const std::string& url,
         WinHttpCloseHandle(h_req);
         WinHttpCloseHandle(h_conn);
         WinHttpCloseHandle(h_sess);
-        out_error = "Download failed to connect.";
+        out_error = "Couldn't reach the download server.";
         return false;
     }
 
@@ -579,7 +579,7 @@ bool DownloadFileWithProgress(const std::string& url,
         WinHttpCloseHandle(h_req);
         WinHttpCloseHandle(h_conn);
         WinHttpCloseHandle(h_sess);
-        out_error = "Could not write download file to disk.";
+        out_error = "Couldn't save the update file to disk.";
         return false;
     }
 
@@ -593,7 +593,7 @@ bool DownloadFileWithProgress(const std::string& url,
         }
         DWORD read = 0;
         if (!WinHttpReadData(h_req, chunk.data(), static_cast<DWORD>(chunk.size()), &read)) {
-            out_error = "Network read interrupted during download.";
+            out_error = "Download was interrupted. Check your connection and try again.";
             out.close();
             std::filesystem::remove(dest_path, ec);
             WinHttpCloseHandle(h_req);
@@ -604,7 +604,7 @@ bool DownloadFileWithProgress(const std::string& url,
         if (read == 0) break;
         out.write(chunk.data(), static_cast<std::streamsize>(read));
         if (!out.good()) {
-            out_error = "Disk write failed while downloading update.";
+            out_error = "Failed to write the update file. Check your free disk space.";
             out.close();
             std::filesystem::remove(dest_path, ec);
             WinHttpCloseHandle(h_req);
@@ -628,7 +628,7 @@ bool DownloadFileWithProgress(const std::string& url,
     }
     if (downloaded == 0) {
         std::filesystem::remove(dest_path, ec);
-        out_error = "Downloaded update archive was empty.";
+        out_error = "The downloaded update file was empty.";
         return false;
     }
     return true;
@@ -640,12 +640,12 @@ bool ExtractUpdateZipToStaging(const std::filesystem::path& zip_path,
                                std::string& out_error) {
     std::ifstream in(zip_path, std::ios::binary | std::ios::ate);
     if (!in.is_open()) {
-        out_error = "Could not open downloaded update archive.";
+        out_error = "Couldn't open the downloaded update file.";
         return false;
     }
     const int64_t fsz = static_cast<int64_t>(in.tellg());
     if (fsz < 22) {
-        out_error = "Downloaded update archive is corrupt.";
+        out_error = "The downloaded update file looks corrupted.";
         return false;
     }
 
@@ -663,7 +663,7 @@ bool ExtractUpdateZipToStaging(const std::filesystem::path& zip_path,
         }
     }
     if (eocd < 0) {
-        out_error = "Downloaded file is not a valid ZIP archive.";
+        out_error = "The downloaded file isn't a valid ZIP.";
         return false;
     }
 
@@ -671,7 +671,7 @@ bool ExtractUpdateZipToStaging(const std::filesystem::path& zip_path,
     const uint32_t cd_sz = ReadLe32(tail.data() + eocd + 12);
     const uint32_t cd_off = ReadLe32(tail.data() + eocd + 16);
     if (static_cast<int64_t>(cd_off) + cd_sz > fsz) {
-        out_error = "Corrupt ZIP central directory.";
+        out_error = "The update ZIP looks corrupted.";
         return false;
     }
 
@@ -684,7 +684,7 @@ bool ExtractUpdateZipToStaging(const std::filesystem::path& zip_path,
     ec.clear();
     std::filesystem::create_directories(staging_dir, ec);
     if (ec) {
-        out_error = "Could not create update staging folder (check folder write permissions).";
+        out_error = "Couldn't create the temp update folder. Check write permissions here.";
         return false;
     }
 
@@ -713,13 +713,14 @@ bool ExtractUpdateZipToStaging(const std::filesystem::path& zip_path,
             continue;
         }
 
-        // Preserve the user's existing rr3_pc.ini settings and paths!
+        // Keep user config, saves, binaries, and version folders intact.
         std::string low_name = ToLowerAscii(name);
         if (keep_existing_ini && low_name == "rr3_pc.ini") {
             continue;
         }
-        // Never touch user save/work_bins directories even if an archive unexpectedly contained them
-        if (low_name.rfind("userdata/", 0) == 0 || low_name.rfind("work_bins/", 0) == 0) {
+        if (low_name.rfind("userdata/", 0) == 0 ||
+            low_name.rfind("work_bins/", 0) == 0 ||
+            low_name.rfind("versions/", 0) == 0) {
             continue;
         }
 
@@ -769,7 +770,7 @@ bool ExtractUpdateZipToStaging(const std::filesystem::path& zip_path,
     const auto staged_exe = staging_dir / "rr3_pc.exe";
     if (extracted == 0 || !std::filesystem::is_regular_file(staged_exe, ec) ||
         std::filesystem::file_size(staged_exe, ec) < 1024) {
-        out_error = "Update archive did not contain a valid rr3_pc.exe.";
+        out_error = "This update ZIP doesn't contain rr3_pc.exe.";
         return false;
     }
     return true;
@@ -794,7 +795,7 @@ bool LaunchUpdateApplyHelper(const std::filesystem::path& staging_dir,
 
     std::ofstream bat(script_path, std::ios::binary | std::ios::trunc);
     if (!bat.is_open()) {
-        out_error = "Could not write update helper script (folder may be read-only).";
+        out_error = "Couldn't write the updater script. This folder might be read-only.";
         return false;
     }
     const std::string stage_s = staging_dir.string();
@@ -803,14 +804,14 @@ bool LaunchUpdateApplyHelper(const std::filesystem::path& staging_dir,
     const std::string exe_s = (install_dir / "rr3_pc.exe").string();
 
     bat << "@echo off\r\n"
-        << "setlocal\r\n"
+        << "setlocal EnableDelayedExpansion\r\n"
         << "set \"PID=" << pid << "\"\r\n"
         << "set /a TRIES=0\r\n"
         << ":wait_exit\r\n"
-        << "tasklist /FI \"PID eq %PID%\" 2>nul | find /I \"%PID%\" >nul\r\n"
+        << "tasklist /NH /FI \"PID eq !PID!\" 2>nul | find /I \"!PID!\" >nul\r\n"
         << "if not errorlevel 1 (\r\n"
         << "  set /a TRIES+=1\r\n"
-        << "  if %TRIES% GEQ 60 goto apply_now\r\n"
+        << "  if !TRIES! GEQ 60 goto apply_now\r\n"
         << "  ping 127.0.0.1 -n 2 >nul\r\n"
         << "  goto wait_exit\r\n"
         << ")\r\n"
@@ -820,21 +821,23 @@ bool LaunchUpdateApplyHelper(const std::filesystem::path& staging_dir,
         << "xcopy /E /Y /I /Q \"" << stage_s << "\\*\" \"" << dst_s << "\\\" >nul 2>&1\r\n"
         << "if errorlevel 1 (\r\n"
         << "  set /a COPY_TRIES+=1\r\n"
-        << "  if %COPY_TRIES% LSS 10 (\r\n"
+        << "  if !COPY_TRIES! LSS 15 (\r\n"
         << "    ping 127.0.0.1 -n 2 >nul\r\n"
         << "    goto copy_retry\r\n"
         << "  )\r\n"
         << ")\r\n"
         << "rmdir /S /Q \"" << stage_s << "\" >nul 2>&1\r\n"
         << "del /F /Q \"" << zip_s << "\" >nul 2>&1\r\n"
-        << "start \"\" \"" << exe_s << "\"\r\n"
+        << "start \"\" /D \"" << dst_s << "\" \"" << exe_s << "\"\r\n"
         << "del /F /Q \"%~f0\" >nul 2>&1\r\n";
     bat.close();
     if (!bat.good()) {
-        out_error = "Failed writing update helper script.";
+        out_error = "Failed to write the updater script.";
         return false;
     }
 
+    // Use CREATE_NO_WINDOW without DETACHED_PROCESS; combining both breaks piped commands
+    // (such as tasklist | find) inside cmd.exe and stalls the helper before files are copied.
     std::wstring cmdline = L"cmd.exe /C \"\"" + script_path.wstring() + L"\"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -842,9 +845,9 @@ bool LaunchUpdateApplyHelper(const std::filesystem::path& staging_dir,
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr,
+                        CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, nullptr,
                         install_dir.c_str(), &si, &pi)) {
-        out_error = "Could not start update helper process.";
+        out_error = "Couldn't launch the updater script.";
         return false;
     }
     CloseHandle(pi.hThread);

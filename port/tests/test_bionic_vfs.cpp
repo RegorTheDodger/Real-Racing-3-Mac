@@ -48,10 +48,20 @@ uint64_t AllocCode(const std::vector<uint32_t>& insns) {
 
 void TestVfsReadOnlyIsolation() {
     auto tmp_ud = std::filesystem::temp_directory_path() / "rr3_test_vfs_ud";
+    auto tmp_ro = std::filesystem::temp_directory_path() / "rr3_test_vfs_ro";
     std::filesystem::remove_all(tmp_ud);
+    std::filesystem::remove_all(tmp_ro);
+
+    std::filesystem::path ro = R"(d:\Real Racing 3\com.ea.games.r3_row\files)";
+    const bool use_tmp_ro = !std::filesystem::is_directory(ro / ".depot");
+    if (use_tmp_ro) {
+        std::filesystem::create_directories(tmp_ro / ".depot" / "Shaders");
+        std::ofstream sf(tmp_ro / ".depot" / "Shaders" / "2dimage.vsh", std::ios::binary);
+        sf << std::string(342, 'x');
+        ro = tmp_ro;
+    }
 
     LayeredVfs vfs;
-    const std::filesystem::path ro = GameFilesDir();
     vfs.Initialize(ro, tmp_ud);
 
     // Reading existing asset resolves to read-only .depot or apk/res
@@ -75,6 +85,7 @@ void TestVfsReadOnlyIsolation() {
     CHECK(vfs.ResolveRead("/storage/rr3/doc/test_write.tmp") == wpath);
 
     std::filesystem::remove_all(tmp_ud);
+    if (use_tmp_ro) std::filesystem::remove_all(tmp_ro);
     std::printf("  [PASS] test_vfs_read_only_isolation\n");
 }
 
@@ -84,9 +95,19 @@ void TestAapcs64FormattingAndStat() {
     static_assert(offsetof(BionicStat64, st_size) == 0x30);
 
     auto tmp_ud = std::filesystem::temp_directory_path() / "rr3_test_fmt_ud";
+    auto tmp_ro = std::filesystem::temp_directory_path() / "rr3_test_fmt_ro";
     std::filesystem::remove_all(tmp_ud);
+    std::filesystem::remove_all(tmp_ro);
+    std::filesystem::path ro = R"(d:\Real Racing 3\com.ea.games.r3_row\files)";
+    const bool use_tmp_ro = !std::filesystem::is_directory(ro / ".depot");
+    if (use_tmp_ro) {
+        std::filesystem::create_directories(tmp_ro / ".depot" / "Shaders");
+        std::ofstream sf(tmp_ro / ".depot" / "Shaders" / "2dimage.vsh", std::ios::binary);
+        sf << std::string(342, 'x');
+        ro = tmp_ro;
+    }
     LayeredVfs vfs;
-    vfs.Initialize(GameFilesDir(), tmp_ud);
+    vfs.Initialize(ro, tmp_ud);
 
     CpuRuntime cpu;
     ElfLoader loader(cpu);
@@ -120,6 +141,7 @@ void TestAapcs64FormattingAndStat() {
     CHECK((st.st_mode & 0170000) == 0100000); // S_IFREG
 
     std::filesystem::remove_all(tmp_ud);
+    if (use_tmp_ro) std::filesystem::remove_all(tmp_ro);
     std::printf("  [PASS] test_aapcs64_vsnprintf_and_stat (out='%s', st_size=%lld)\n",
                 out_buf, static_cast<long long>(st.st_size));
 }
@@ -320,6 +342,46 @@ void TestAarch64StringMemStubsAndMergedDir() {
     cpu.CallGuest(fn_memmove, {reinterpret_cast<uint64_t>(ov), reinterpret_cast<uint64_t>(ov + 5), 33});
     for (int i = 0; i < 33; ++i) CHECK(ov[i] == static_cast<uint8_t>(i));
 
+    // Test LP64 zlib shims (compress2 / uncompress / inflateInit_ / inflate / inflateEnd)
+    uint64_t fn_comp2 = loader.FindHostSymbol("compress2");
+    uint64_t fn_uncomp = loader.FindHostSymbol("uncompress");
+    uint64_t fn_inf_init = loader.FindHostSymbol("inflateInit_");
+    uint64_t fn_inf = loader.FindHostSymbol("inflate");
+    uint64_t fn_inf_end = loader.FindHostSymbol("inflateEnd");
+    CHECK(fn_comp2 && fn_uncomp && fn_inf_init && fn_inf && fn_inf_end);
+    const char zmsg[] = "RR3_v7.6.0_shader_source_2dimage_vsh_payload_test_0123456789";
+    uint8_t zcomp[256]{}, zuncomp[256]{};
+    uint64_t zcomp_len = sizeof(zcomp);
+    uint64_t zuncomp_len = sizeof(zuncomp);
+    CHECK(static_cast<int>(cpu.CallGuest(fn_comp2, {
+        reinterpret_cast<uint64_t>(zcomp), reinterpret_cast<uint64_t>(&zcomp_len),
+        reinterpret_cast<uint64_t>(zmsg), sizeof(zmsg), 6
+    })) == 0);
+    CHECK(zcomp_len > 0 && zcomp_len < sizeof(zcomp));
+    CHECK(static_cast<int>(cpu.CallGuest(fn_uncomp, {
+        reinterpret_cast<uint64_t>(zuncomp), reinterpret_cast<uint64_t>(&zuncomp_len),
+        reinterpret_cast<uint64_t>(zcomp), zcomp_len
+    })) == 0);
+    CHECK(zuncomp_len == sizeof(zmsg) && std::memcmp(zuncomp, zmsg, sizeof(zmsg)) == 0);
+    // Test LP64 112-byte z_stream inflate roundtrip
+    alignas(8) uint8_t lp64_zs[112]{};
+    uint8_t zinf_out[256]{};
+    uint64_t p_in = reinterpret_cast<uint64_t>(zcomp);
+    uint32_t a_in = static_cast<uint32_t>(zcomp_len);
+    uint64_t p_out = reinterpret_cast<uint64_t>(zinf_out);
+    uint32_t a_out = sizeof(zinf_out);
+    std::memcpy(lp64_zs + 0, &p_in, 8);
+    std::memcpy(lp64_zs + 8, &a_in, 4);
+    std::memcpy(lp64_zs + 24, &p_out, 8);
+    std::memcpy(lp64_zs + 32, &a_out, 4);
+    CHECK(static_cast<int>(cpu.CallGuest(fn_inf_init, {reinterpret_cast<uint64_t>(lp64_zs), 0, 112})) == 0);
+    int irc = static_cast<int>(cpu.CallGuest(fn_inf, {reinterpret_cast<uint64_t>(lp64_zs), 4 /* Z_FINISH */}));
+    CHECK(irc == 1 /* Z_STREAM_END */);
+    uint64_t total_out = 0;
+    std::memcpy(&total_out, lp64_zs + 40, 8);
+    CHECK(total_out == sizeof(zmsg) && std::memcmp(zinf_out, zmsg, sizeof(zmsg)) == 0);
+    CHECK(static_cast<int>(cpu.CallGuest(fn_inf_end, {reinterpret_cast<uint64_t>(lp64_zs)})) == 0);
+
     std::filesystem::remove_all(tmp_ro);
     std::filesystem::remove_all(tmp_ud);
     std::printf("  [PASS] test_aarch64_string_mem_stubs_and_merged_dir\n");
@@ -455,6 +517,75 @@ void TestOnlineWinsockLoopbackAndOfflineBlock() {
     std::printf("  [PASS] test_online_winsock_loopback_and_offline_block\n");
 }
 
+void TestArm32ArenaStatAndFileStub() {
+    static_assert(sizeof(BionicStat32) == 104);
+    static_assert(offsetof(BionicStat32, st_mode) == 0x10);
+    static_assert(offsetof(BionicStat32, st_size) == 0x30);
+
+    auto tmp_ud = std::filesystem::temp_directory_path() / "rr3_test_arm32_ud";
+    auto tmp_ro = std::filesystem::temp_directory_path() / "rr3_test_arm32_ro";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_ud, ec);
+    std::filesystem::remove_all(tmp_ro, ec);
+    std::filesystem::create_directories(tmp_ro / "doc", ec);
+    {
+        std::ofstream f(tmp_ro / "doc" / "probe.txt", std::ios::binary);
+        f << "ARMV7_OK_123456";
+    }
+
+    LayeredVfs vfs;
+    vfs.Initialize(tmp_ro, tmp_ud, /*is_arm32=*/true);
+
+    // Synthetic ARMv7 /proc/cpuinfo must advertise CPU architecture: 7 + neon + vfpv3 for FMODEx.
+    {
+        std::ifstream cf(vfs.ResolveRead("/proc/cpuinfo"));
+        std::string content((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
+        CHECK(content.find("CPU architecture: 7") != std::string::npos);
+        CHECK(content.find("neon") != std::string::npos);
+        CHECK(content.find("vfpv3") != std::string::npos);
+    }
+
+    CpuRuntime cpu(GuestArch::Arm32);
+    cpu.EnsureThreadInit();
+    ElfLoader loader(cpu);
+    BionicRuntime bionic(cpu, loader, vfs);
+    bionic.RegisterAll();
+
+    // Low-4GB heap alloc/realloc/free must stay < 4 GB and preserve data.
+    void* p = cpu.AllocGuestMem(64, 16);
+    CHECK(p != nullptr && reinterpret_cast<uintptr_t>(p) < 0x100000000ull);
+    std::memcpy(p, "HELLO32", 8);
+    void* p2 = cpu.ReallocGuestMem(p, 512);
+    CHECK(p2 != nullptr && reinterpret_cast<uintptr_t>(p2) < 0x100000000ull);
+    CHECK(std::strcmp(static_cast<const char*>(p2), "HELLO32") == 0);
+    cpu.FreeGuestMem(p2);
+
+    // ARM32 stat() and fopen() FILE* _file field at offset +14.
+    uint64_t stat_stub = loader.FindHostSymbol("stat");
+    uint64_t fopen_stub = loader.FindHostSymbol("fopen");
+    uint64_t fclose_stub = loader.FindHostSymbol("fclose");
+    CHECK(stat_stub && fopen_stub && fclose_stub);
+
+    uint64_t path_guest = cpu.InternGuestString("/storage/rr3/doc/probe.txt");
+    uint64_t mode_guest = cpu.InternGuestString("rb");
+    auto* st32 = static_cast<BionicStat32*>(cpu.AllocGuestMem(sizeof(BionicStat32), 8));
+    std::memset(st32, 0, sizeof(BionicStat32));
+    int rc = static_cast<int>(cpu.CallGuest(stat_stub, {path_guest, reinterpret_cast<uint64_t>(st32)}));
+    CHECK(rc == 0 && st32->st_size == 15);
+    cpu.FreeGuestMem(st32);
+
+    uint64_t fp = cpu.CallGuest(fopen_stub, {path_guest, mode_guest});
+    CHECK(fp != 0 && fp < 0x100000000ull);
+    int16_t raw_fd = 0;
+    std::memcpy(&raw_fd, reinterpret_cast<const uint8_t*>(fp) + 14, sizeof(raw_fd));
+    CHECK(raw_fd > 2); // Must be real CRT fd (not 0/stdin) for inline NDK fileno()
+    CHECK(static_cast<int>(cpu.CallGuest(fclose_stub, {fp})) == 0);
+
+    std::filesystem::remove_all(tmp_ud, ec);
+    std::filesystem::remove_all(tmp_ro, ec);
+    std::printf("  [PASS] test_arm32_arena_stat_and_file_stub (fd=%d)\n", static_cast<int>(raw_fd));
+}
+
 } // namespace
 
 int main() {
@@ -473,6 +604,11 @@ int main() {
     TestAarch64StringMemStubsAndMergedDir();
     TestVfsGuiTierFallbackAndMkdir();
     TestOnlineWinsockLoopbackAndOfflineBlock();
+#ifdef __APPLE__
+    std::printf("  [SKIP] test_arm32_arena_stat_and_file_stub (macOS reserves the low 4 GB)\n");
+#else
+    TestArm32ArenaStatAndFileStub();
+#endif
     std::printf("test_bionic_vfs ALL PASSED%s\n",
                 have_data ? "" : " (4 skipped - see [SKIP] above)");
     return 0;

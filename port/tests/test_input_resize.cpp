@@ -82,8 +82,14 @@ void TestKeyboardSmoothSteeringRamp() {
 
         struct BtnCall { int32_t dev; uint32_t pressed; int32_t ord; };
         std::vector<BtnCall> calls;
+        int disc_calls = 0;
+        int kb_conn_calls = 0;
         loader.RegisterHostFunction("Java_com_firemint_realracing_ControllerManager_ControllerConnectedJNI",
-                                    [](CpuContext&) {});
+                                    [&kb_conn_calls](CpuContext& c) {
+                                        if (static_cast<int32_t>(c.GetW(4)) == PcInput::kKeyboardDeviceId) ++kb_conn_calls;
+                                    });
+        loader.RegisterHostFunction("Java_com_firemint_realracing_ControllerManager_ControllerDisconnectedJNI",
+                                    [&disc_calls](CpuContext&) { ++disc_calls; });
         loader.RegisterHostFunction("Java_com_firemint_realracing_ControllerManager_SetJoystickValueJNI",
                                     [](CpuContext&) {});
         loader.RegisterHostFunction("Java_com_firemint_realracing_ControllerManager_SetButtonValueJNI",
@@ -94,9 +100,14 @@ void TestKeyboardSmoothSteeringRamp() {
                                     });
         PcInput kb;
         kb.Init(cfg);
+        // Must NOT announce virtual keyboard controller before any driving key is pressed
+        kb.DispatchToGuest(cpu, loader, jvm, 0);
+        CHECK(kb_conn_calls == 0);
+        if (kb.ConnectedGamepadCount() == 0) CHECK(!kb.HasAnyControllerAnnounced());
         kb.SetKeyState(SDLK_c, true); // Camera -> Rr3Button::Y (ordinal 3)
         kb.UpdateFrame(0.016f);
         kb.DispatchToGuest(cpu, loader, jvm, 0);
+        CHECK(kb_conn_calls == 1 && kb.HasAnyControllerAnnounced());
         CHECK(calls.size() == 1);
         CHECK(calls[0].dev == PcInput::kKeyboardDeviceId);
         CHECK(calls[0].pressed == 1u);
@@ -105,6 +116,10 @@ void TestKeyboardSmoothSteeringRamp() {
         kb.ResetAllInputs();
         kb.DispatchToGuest(cpu, loader, jvm, 0);
         CHECK(calls.size() == 2 && calls[1].pressed == 0u && calls[1].ord == static_cast<int32_t>(Rr3Button::Y));
+        // Mouse clicks/motion must NOT disconnect the virtual keyboard controller once announced
+        kb.OnMouseClick();
+        kb.DispatchToGuest(cpu, loader, jvm, 0);
+        CHECK(kb.HasAnyControllerAnnounced() && disc_calls == 0);
     }
 
     // Verify keyboard remapping: Space -> Brake (X + L2 + LTrigger, NOT L1 rear_view),
@@ -155,20 +170,32 @@ void TestKeyboardSmoothSteeringRamp() {
         kb.DispatchToGuest(cpu, loader, jvm, 1);
         btn_calls.clear();
 
-        // V -> Look Back (L1 = rear_view), C -> Camera (Y), Esc -> Pause (Start) + Android Back keycode 4
+        // V -> Look Back (L1 = rear_view), C -> Camera (Y),
+        // Esc -> Android Back keycode 4 ONLY (must NOT also assert Start, which causes double-toggle pause/unpause),
+        // P -> Start (non-Back secondary pause key)
         kb.SetKeyState(SDLK_v, true);
         kb.SetKeyState(SDLK_c, true);
         kb.SetKeyState(SDLK_ESCAPE, true);
         kb.DispatchToGuest(cpu, loader, jvm, 1);
-        bool saw_v_rear = false, saw_c_cam = false, saw_esc_pause = false, saw_b = false;
+        bool saw_v_rear = false, saw_c_cam = false, saw_esc_start = false, saw_b = false;
         for (const auto& b : btn_calls) {
             if (b.pressed && b.ord == static_cast<int32_t>(Rr3Button::L1)) saw_v_rear = true;
             if (b.pressed && b.ord == static_cast<int32_t>(Rr3Button::Y)) saw_c_cam = true;
-            if (b.pressed && b.ord == static_cast<int32_t>(Rr3Button::Start)) saw_esc_pause = true;
+            if (b.pressed && b.ord == static_cast<int32_t>(Rr3Button::Start)) saw_esc_start = true;
             if (b.pressed && b.ord == static_cast<int32_t>(Rr3Button::B)) saw_b = true;
         }
-        CHECK(saw_v_rear && saw_c_cam && saw_esc_pause && !saw_b);
+        CHECK(saw_v_rear && saw_c_cam && !saw_esc_start && !saw_b);
         CHECK(android_keys.size() == 1 && android_keys[0].first == 4 && android_keys[0].second);
+
+        btn_calls.clear();
+        android_keys.clear();
+        kb.SetKeyState(SDLK_p, true);
+        kb.DispatchToGuest(cpu, loader, jvm, 1);
+        bool saw_p_start = false;
+        for (const auto& b : btn_calls) {
+            if (b.pressed && b.ord == static_cast<int32_t>(Rr3Button::Start)) saw_p_start = true;
+        }
+        CHECK(saw_p_start && android_keys.empty());
     }
 
     std::printf("  [PASS] test_keyboard_smooth_steering_ramp (incl. Space=Brake, V=LookBack, C=Cam, Esc=Pause)\n");
@@ -258,12 +285,13 @@ void TestVirtualGamepadProfilesAndDetection() {
     CHECK(pad_a && pad_x && pad_rb_rear && pad_lb_cam);
 
     // Detach virtual controller and process removal event
+    const size_t before_detach = in.ConnectedGamepadCount();
     SDL_JoystickID jid = SDL_JoystickGetDeviceInstanceID(dev_idx);
     CHECK(SDL_JoystickDetachVirtual(dev_idx) == 0);
     ev.type = SDL_CONTROLLERDEVICEREMOVED;
     ev.cdevice.which = jid;
     in.ProcessEvent(ev);
-    CHECK(in.ConnectedGamepadCount() == 0);
+    CHECK(in.ConnectedGamepadCount() + 1 == before_detach);
 
     std::printf("  [PASS] test_virtual_gamepad_profiles_and_detection (Xbox/DS4/DualSense/SwitchPro + SDL virtual hotplug)\n");
 }
@@ -603,6 +631,49 @@ void TestConfigQualityVerboseAndDistTools() {
         CHECK(p_dxt.gpu_format == DepotGpuFormat::Dxt && p_dxt.gui_tier == DepotGuiTier::Res480x320);
         auto p_pvr = make_pack("pack_powervr", ".ptc.pvr.z", "2048x1536");
         CHECK(p_pvr.gpu_format == DepotGpuFormat::Pvrtc && p_pvr.gui_tier == DepotGuiTier::Res2048x1536);
+
+        // Older RR3 builds (e.g. v3.6.0) use .depot/assets_<tier>/ instead of gui_assets/<tier>/.
+        const fs::path legacy_root = tmp / "pack_legacy_360";
+        fs::create_directories(legacy_root / ".depot" / "assets_2048x1536", ec);
+        for (int i = 0; i < 6; ++i) {
+            std::ofstream f(legacy_root / ".depot" / "assets_2048x1536" / ("ui_" + std::to_string(i) + ".atc.dds.z"));
+            f << "x";
+        }
+        auto p_leg = DetectDepotProfile(legacy_root, tmp / "pack_legacy_360_ud");
+        CHECK(p_leg.gui_tier == DepotGuiTier::Res2048x1536 && p_leg.gui_2048_count == 6);
+
+        // Partial/leftover 960x640 files next to a full 2048x1536 pack must NOT bypass 2048 boot match at 100% (1920x1080).
+        DepotProfile p_partial_2048;
+        p_partial_2048.gui_tier = DepotGuiTier::Res2048x1536;
+        p_partial_2048.gui_2048_count = 500;
+        p_partial_2048.gui_960_count = 18;
+        CHECK(IsDepotGuiTierInstalled(p_partial_2048, DepotGuiTier::Res2048x1536));
+        CHECK(!IsDepotGuiTierInstalled(p_partial_2048, DepotGuiTier::Res960x640));
+        int bw = 0, bh = 0;
+        CHECK(ComputeBootGuiView(1920, 1080, p_partial_2048, bw, bh));
+        CHECK(bw == 2048 && bh == 1152);
+        CHECK(!ComputeBootGuiView(2880, 1620, p_partial_2048, bw, bh));
+        CHECK(bw == 2880 && bh == 1620);
+
+        // Partial leftover 2048x1536 files next to a full 960x640 pack must clamp 150% (2880x1620) boot to <=1920x1080.
+        DepotProfile p_partial_960;
+        p_partial_960.gui_tier = DepotGuiTier::Res960x640;
+        p_partial_960.gui_960_count = 500;
+        p_partial_960.gui_2048_count = 12;
+        CHECK(IsDepotGuiTierInstalled(p_partial_960, DepotGuiTier::Res960x640));
+        CHECK(!IsDepotGuiTierInstalled(p_partial_960, DepotGuiTier::Res2048x1536));
+        CHECK(ComputeBootGuiView(2880, 1620, p_partial_960, bw, bh));
+        CHECK(bw == 1920 && bh == 1080);
+        CHECK(!ComputeBootGuiView(1920, 1080, p_partial_960, bw, bh));
+
+        // Full multi-tier depots boot directly at native resolution with no post-boot resize.
+        DepotProfile p_multi;
+        p_multi.gui_tier = DepotGuiTier::Res2048x1536;
+        p_multi.gui_2048_count = 500;
+        p_multi.gui_960_count = 500;
+        CHECK(IsDepotGuiTierInstalled(p_multi, DepotGuiTier::Res960x640));
+        CHECK(!ComputeBootGuiView(1920, 1080, p_multi, bw, bh));
+        CHECK(bw == 1920 && bh == 1080);
     }
 
     // 6. Updater: semver comparison, trusted URL check, GitHub JSON parsing, and safe zip staging
@@ -675,18 +746,436 @@ void TestConfigQualityVerboseAndDistTools() {
         CHECK(ParseMotionBlur("HIGH", MotionBlurMode::Off) == MotionBlurMode::High);
         CHECK(ParseMotionBlur("0", MotionBlurMode::High) == MotionBlurMode::Off);
 
-        // Verify patched Project Resurrection APK (rr3-b62.apk) is recognized as compatible v14.0.1!
+        // Verify patched Project Resurrection APK (rr3-b62.apk) is recognized version-independently
+        // and allows launching without a separate readonly com.ea.games.r3_row data folder!
         const fs::path prr_apk = R"(d:\Real Racing 3\rr3-b62.apk)";
         if (fs::is_regular_file(prr_apk, ec)) {
-            const fs::path prr_dir = tmp / "prr_libs";
+            const fs::path prr_dir = tmp / "prr_work" / "work_bins" / "lib" / "arm64-v8a";
             std::string pmsg;
             CHECK(ExtractArm64LibsFromApk(prr_apk, prr_dir, pmsg));
             CHECK(IsCompatibleRr3_14_0_1So(prr_dir / "libRealRacing3.so"));
+            CHECK(IsProjectResurrectionSo(prr_dir / "libRealRacing3.so"));
+            CHECK(pmsg.find("Project Resurrection") != std::string::npos);
+
+            PcConfig prr_cfg;
+            prr_cfg.work_bins_dir = prr_dir.string();
+            prr_cfg.userdata_dir = (tmp / "prr_work" / "userdata").string();
+            prr_cfg.readonly_files_dir = (tmp / "nonexistent_data").string();
+            GameDataStatus prr_st = CheckGameDataStatus(prr_cfg);
+            CHECK(prr_st.has_libs && prr_st.is_project_resurrection && !prr_st.has_depot && prr_st.CanLaunch());
+
+            // ClearPortRuntimeFolders deletes top-level work_bins and userdata cleanly
+            fs::create_directories(fs::path(prr_cfg.userdata_dir) / "doc", ec);
+            std::string cmsg;
+            CHECK(ClearPortRuntimeFolders(prr_cfg.userdata_dir, prr_cfg.work_bins_dir, prr_cfg.readonly_files_dir, cmsg));
+            CHECK(!fs::exists(prr_cfg.userdata_dir, ec));
+            CHECK(!fs::exists(tmp / "prr_work" / "work_bins", ec));
+
+            // Versioned extraction isolates PRR and stock v14.0.1 under versions/<id>.
+            const fs::path ver_base = tmp / "ver_base";
+            PcConfig vcfg;
+            std::string pid_prr, vmsg;
+            CHECK(ExtractApkToVersionProfile(prr_apk, ver_base, vcfg, pid_prr, vmsg));
+            CHECK(pid_prr == "Project-Resurrection");
+            CHECK(vcfg.active_version == "Project-Resurrection");
+            CHECK(vcfg.apk_path == prr_apk.string());
+            CHECK(vcfg.online_mode);
+            CHECK(vcfg.readonly_files_dir.empty());
+            CHECK(fs::is_regular_file(ver_base / "versions" / "Project-Resurrection" / "work_bins" / "lib" / "arm64-v8a" / "libRealRacing3.so", ec));
+            fs::create_directories(fs::path(vcfg.userdata_dir) / "doc", ec);
+            { std::ofstream sv(fs::path(vcfg.userdata_dir) / "doc" / "prr.dat"); sv << "PRR_SAVE"; }
+
+            const fs::path stock_apk = R"(d:\Real Racing 3\RR3 v14.0.1_row.apk)";
+            if (fs::is_regular_file(stock_apk, ec)) {
+                std::string pid_stock;
+                CHECK(ExtractApkToVersionProfile(stock_apk, ver_base, vcfg, pid_stock, vmsg));
+                CHECK(pid_stock == "RR3-v14.0.1");
+                CHECK(vcfg.active_version == "RR3-v14.0.1");
+                CHECK(vcfg.apk_path == stock_apk.string());
+                const fs::path stock_data = tmp / "stock_data_ro";
+                fs::create_directories(stock_data / ".depot", ec);
+                vcfg.readonly_files_dir = stock_data.string();
+                vcfg.online_mode = false;
+                CHECK(SaveVersionProfileMeta(ver_base, "RR3-v14.0.1", vcfg));
+
+                // Failed extraction of an invalid or 32-bit-only APK must not touch the active profile.
+                const fs::path bad_apk = tmp / "not_arm64.apk";
+                { std::ofstream bf(bad_apk, std::ios::binary); bf << "not a zip"; }
+                std::string pid_bad;
+                CHECK(!ExtractApkToVersionProfile(bad_apk, ver_base, vcfg, pid_bad, vmsg));
+                CHECK(vcfg.active_version == "RR3-v14.0.1");
+                CHECK(vcfg.apk_path == stock_apk.string());
+                CHECK(vcfg.readonly_files_dir == stock_data.string());
+
+                // PRR save and profile.ini must remain untouched with its own APK and empty data folder.
+                CHECK(fs::is_regular_file(ver_base / "versions" / "Project-Resurrection" / "userdata" / "doc" / "prr.dat", ec));
+                auto profiles = ListVersionProfiles(ver_base);
+                CHECK(profiles.size() == 2);
+                CHECK(LoadVersionProfileMeta(ver_base, "Project-Resurrection", vcfg));
+                CHECK(vcfg.active_version == "Project-Resurrection");
+                CHECK(vcfg.apk_path == prr_apk.string());
+                CHECK(vcfg.readonly_files_dir.empty());
+                CHECK(vcfg.online_mode);
+                CHECK(fs::is_regular_file(fs::path(vcfg.userdata_dir) / "doc" / "prr.dat", ec));
+
+                // Switch back to RR3-v14.0.1 and verify its APK and data folder are restored.
+                CHECK(LoadVersionProfileMeta(ver_base, "RR3-v14.0.1", vcfg));
+                CHECK(vcfg.active_version == "RR3-v14.0.1");
+                CHECK(vcfg.apk_path == stock_apk.string());
+                CHECK(vcfg.readonly_files_dir == stock_data.string());
+                CHECK(!vcfg.online_mode);
+
+                // Creating a custom named snapshot and extracting into it keeps the custom folder name.
+                std::string pid_custom;
+                CHECK(CreateVersionProfile(ver_base, "My PRR Snapshot", vcfg, pid_custom, vmsg));
+                CHECK(pid_custom == "My-PRR-Snapshot");
+                CHECK(vcfg.active_version == "My-PRR-Snapshot");
+                CHECK(vcfg.apk_path.empty());
+                CHECK(vcfg.readonly_files_dir.empty());
+                CHECK(!vcfg.online_mode);
+                std::string pid_ext_custom;
+                CHECK(ExtractApkToVersionProfile(prr_apk, ver_base, vcfg, pid_ext_custom, vmsg));
+                CHECK(pid_ext_custom == "My-PRR-Snapshot");
+                CHECK(vcfg.active_version == "My-PRR-Snapshot");
+                CHECK(vcfg.apk_path == prr_apk.string());
+                CHECK(fs::is_regular_file(ver_base / "versions" / "My-PRR-Snapshot" / "work_bins" / "lib" / "arm64-v8a" / "libRealRacing3.so", ec));
+
+                // Delete RR3-v14.0.1 while keeping PRR intact.
+                CHECK(DeleteVersionProfile(ver_base, "RR3-v14.0.1", {}, vmsg));
+                CHECK(!fs::exists(ver_base / "versions" / "RR3-v14.0.1", ec));
+                CHECK(fs::is_regular_file(ver_base / "versions" / "Project-Resurrection" / "userdata" / "doc" / "prr.dat", ec));
+            }
+            // Verify DetectInstalledGameVersion reads APK manifest versionName + active_version fallback
+            {
+                PcConfig vc;
+                vc.apk_path = R"(d:\Real Racing 3\RR3 v14.0.1_row.apk)";
+                if (fs::is_regular_file(vc.apk_path, ec)) {
+                    CHECK(DetectInstalledGameVersion(vc) == "14.0.1");
+                }
+                const fs::path apk76 = R"(d:\Real Racing 3\Real_Racing_3_7.6.0-ROW_[min4.1(16)][targ9(28)][ES2.0][ARMv7-8].apk)";
+                if (fs::is_regular_file(apk76, ec)) {
+                    vc.apk_path = apk76.string();
+                    CHECK(DetectInstalledGameVersion(vc) == "7.6.0");
+                }
+                vc.apk_path.clear();
+                vc.active_version = "RR3-v7.6.0-Premium";
+                CHECK(DetectInstalledGameVersion(vc) == "7.6.0");
+            }
+        }
+
+        // Manual version snapshot creation and per-profile path isolation (runs without external APKs)
+        {
+            const fs::path snap_base = tmp / "snap_base";
+            PcConfig sc;
+            std::string sid, smsg;
+            CHECK(!CreateVersionProfile(snap_base, "", sc, sid, smsg));
+            CHECK(!CreateVersionProfile(snap_base, "   ---   ", sc, sid, smsg));
+            CHECK(CreateVersionProfile(snap_base, "7.6.0 Clean", sc, sid, smsg));
+            CHECK(sid == "7.6.0-Clean");
+            CHECK(sc.active_version == "7.6.0-Clean");
+            CHECK(sc.apk_path.empty() && sc.readonly_files_dir.empty() && !sc.online_mode);
+            CHECK(!CreateVersionProfile(snap_base, "7.6.0 Clean", sc, sid, smsg)); // duplicate rejected
+
+            sc.apk_path = R"(C:\apks\rr3_760.apk)";
+            sc.readonly_files_dir = R"(C:\data\760\files)";
+            sc.online_mode = false;
+            CHECK(SaveVersionProfileMeta(snap_base, "7.6.0-Clean", sc));
+
+            CHECK(CreateVersionProfile(snap_base, "PRR Fresh", sc, sid, smsg));
+            CHECK(sid == "PRR-Fresh");
+            CHECK(sc.apk_path.empty() && sc.readonly_files_dir.empty());
+            sc.apk_path = R"(C:\apks\prr.apk)";
+            sc.online_mode = true;
+            CHECK(SaveVersionProfileMeta(snap_base, "PRR-Fresh", sc));
+
+            // Legacy root profile also stores and restores its own paths cleanly.
+            fs::create_directories(snap_base / "userdata", ec);
+            PcConfig leg;
+            leg.apk_path = R"(C:\apks\legacy_1401.apk)";
+            leg.readonly_files_dir = R"(C:\data\legacy\files)";
+            leg.online_mode = false;
+            CHECK(SaveVersionProfileMeta(snap_base, "", leg));
+
+            CHECK(LoadVersionProfileMeta(snap_base, "7.6.0-Clean", sc));
+            CHECK(sc.apk_path == R"(C:\apks\rr3_760.apk)");
+            CHECK(sc.readonly_files_dir == R"(C:\data\760\files)");
+            CHECK(!sc.online_mode);
+
+            CHECK(LoadVersionProfileMeta(snap_base, "PRR-Fresh", sc));
+            CHECK(sc.apk_path == R"(C:\apks\prr.apk)");
+            CHECK(sc.readonly_files_dir.empty());
+            CHECK(sc.online_mode);
+
+            CHECK(LoadVersionProfileMeta(snap_base, "", sc));
+            CHECK(sc.active_version.empty());
+            CHECK(sc.apk_path == R"(C:\apks\legacy_1401.apk)");
+            CHECK(sc.readonly_files_dir == R"(C:\data\legacy\files)");
+        }
+
+        // Secondary keybinding INI roundtrip (incl. cleared "None" secondary & legacy key_handbrake migration)
+        {
+            const fs::path kb_ini = tmp / "keybinds_v131.ini";
+            PcConfig kc;
+            kc.key_throttle = "I";
+            kc.key_throttle_2 = "Up";
+            kc.key_brake = "K";
+            kc.key_brake_2 = "";
+            kc.key_camera_2 = "Tab";
+            kc.key_rear_view_2 = "B";
+            kc.key_pause_2 = "";
+            CHECK(SaveConfig(kb_ini, kc));
+            PcConfig loaded = LoadConfig(kb_ini);
+            CHECK(loaded.key_throttle == "I" && loaded.key_throttle_2 == "Up");
+            CHECK(loaded.key_brake == "K" && loaded.key_brake_2.empty());
+            CHECK(loaded.key_camera_2 == "Tab" && loaded.key_rear_view_2 == "B");
+            CHECK(loaded.key_pause_2.empty());
+
+            // Legacy v1.3.0 INI with key_handbrake migrates into key_brake_2
+            const fs::path leg_ini = tmp / "legacy_v130.ini";
+            {
+                std::ofstream f(leg_ini);
+                f << "[input]\nkey_brake=S\nkey_handbrake=Left Shift\n";
+            }
+            PcConfig mig = LoadConfig(leg_ini);
+            CHECK(mig.key_brake == "S" && mig.key_brake_2 == "Left Shift");
+
+            // PcInput secondary keys: camera_alt / rear_view_alt work, and SDLK_UNKNOWN never triggers
+            PcInput sec_in;
+            sec_in.Init(loaded);
+            KeyBindings sb;
+            sb.camera = SDLK_c;
+            sb.camera_alt = SDLK_TAB;
+            sb.rear_view = SDLK_v;
+            sb.rear_view_alt = SDLK_UNKNOWN;
+            sb.brake = SDLK_k;
+            sb.brake_alt = SDLK_UNKNOWN;
+            sec_in.SetBindings(sb);
+            sec_in.SetKeyState(SDLK_UNKNOWN, true);
+            sec_in.UpdateFrame(0.016f);
+            CHECK(!sec_in.HasAnyKeyboardDriveInput());
+            sec_in.SetKeyState(SDLK_TAB, true);
+            sec_in.UpdateFrame(0.016f);
+            CHECK(sec_in.HasAnyKeyboardDriveInput());
+        }
+
+        // Verify EnsureDepotOverlayConsistent clears stale mismatched userdata/.depot cache while keeping doc/ saves
+        {
+            const fs::path ro_v7 = tmp / "ro_v7";
+            const fs::path ud_ov = tmp / "ud_ov";
+            fs::create_directories(ro_v7 / ".depot", ec);
+            fs::create_directories(ud_ov / ".depot", ec);
+            fs::create_directories(ud_ov / "doc", ec);
+            auto write_cache = [](const fs::path& p, const char* build) {
+                std::ofstream f(p, std::ios::binary);
+                const uint8_t hdr[8] = {0x9d, 0xf3, 0xf6, 0xa4, 0x04, 0x00, 0x00, 0x00};
+                f.write(reinterpret_cast<const char*>(hdr), 8);
+                f << build << "\n/0.dat\tdeadbeef\n";
+            };
+            write_cache(ro_v7 / ".depot" / "asset_list_base.txtCache.txt", "5452");
+            write_cache(ud_ov / ".depot" / "asset_list_base.txtCache.txt", "140100");
+            { std::ofstream sv(ud_ov / "doc" / "character.2.dat"); sv << "KEEP"; }
+            std::string dmsg;
+            CHECK(EnsureDepotOverlayConsistent(ro_v7, ud_ov, dmsg));
+            CHECK(!fs::exists(ud_ov / ".depot" / "asset_list_base.txtCache.txt", ec));
+            CHECK(fs::is_regular_file(ud_ov / "doc" / "character.2.dat", ec));
+        }
+
+        // Verify 32-bit ARMv7 APK extraction + status detection when v3.6.0 APK is present locally
+        const fs::path apk360(R"(D:\Real Racing 3\com.ea.games.r3_row. 3.6.0 .apk)");
+        const fs::path data360(R"(D:\Real Racing 3\com.ea.games.r3_row)");
+        if (fs::is_regular_file(apk360, ec) && fs::is_directory(data360 / ".depot", ec)) {
+            const fs::path base32 = tmp / "port_arm32";
+            fs::create_directories(base32, ec);
+            PcConfig c32;
+            c32.readonly_files_dir = data360.string();
+            std::string prof_id, emsg;
+            CHECK(ExtractApkToVersionProfile(apk360, base32, c32, prof_id, emsg));
+            CHECK(fs::is_regular_file(base32 / "versions" / prof_id / "work_bins" / "lib" / "armeabi-v7a" / "libRealRacing3.so", ec));
+            GuestArch detected = GuestArch::Arm64;
+            CHECK(ElfLoader::DetectElfArch(base32 / "versions" / prof_id / "work_bins" / "lib" / "armeabi-v7a" / "libRealRacing3.so", detected));
+            CHECK(detected == GuestArch::Arm32);
+
+            GameDataStatus st32 = CheckGameDataStatus(c32);
+            CHECK(st32.CanLaunch() && st32.is_arm32);
+            CHECK(st32.summary.find("32-bit") != std::string::npos);
         }
     }
 
     fs::remove_all(tmp, ec);
     std::printf("  [PASS] test_config_quality_verbose_and_dist_tools (Quality Low..Ultra VFS, Verbose INI, Save Import/Export+Backup, APK libs+res, 4-GPU DepotProfile, Updater)\n");
+}
+
+void TestMouseScrollSteerStickCurveAndRumble() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path tmp = fs::temp_directory_path() / "rr3_test_controls_feel";
+    fs::remove_all(tmp, ec);
+    fs::create_directories(tmp, ec);
+
+    // 1. INI round-trip + clamping for all new mouse & gamepad tuning fields
+    {
+        PcConfig c;
+        c.mouse_wheel_scroll = false;
+        c.mouse_steering = true;
+        c.mouse_steer_sensitivity = 1.75f;
+        c.gamepad_deadzone = 0.22f;
+        c.gamepad_sensitivity = 1.60f;
+        c.gamepad_rumble = false;
+        c.gamepad_rumble_strength = 0.45f;
+        const fs::path ini = tmp / "ctrl.ini";
+        CHECK(SaveConfig(ini, c));
+        PcConfig r = LoadConfig(ini);
+        CHECK(!r.mouse_wheel_scroll);
+        CHECK(r.mouse_steering);
+        CHECK(std::fabs(r.mouse_steer_sensitivity - 1.75f) < 1e-3f);
+        CHECK(std::fabs(r.gamepad_deadzone - 0.22f) < 1e-3f);
+        CHECK(std::fabs(r.gamepad_sensitivity - 1.60f) < 1e-3f);
+        CHECK(!r.gamepad_rumble);
+        CHECK(std::fabs(r.gamepad_rumble_strength - 0.45f) < 1e-3f);
+    }
+
+    // 2. Gamepad stick deadzone & sensitivity response curve invariants
+    {
+        CHECK(PcInput::ApplyStickCurve(0.11f, 0.12f, 1.0f) == 0.0f);
+        CHECK(PcInput::ApplyStickCurve(-0.11f, 0.12f, 1.0f) == 0.0f);
+        CHECK(std::fabs(PcInput::ApplyStickCurve(1.0f, 0.12f, 1.0f) - 1.0f) < 1e-5f);
+        CHECK(std::fabs(PcInput::ApplyStickCurve(-1.0f, 0.12f, 1.0f) + 1.0f) < 1e-5f);
+
+        const float mid_lin  = PcInput::ApplyStickCurve(0.56f, 0.12f, 1.0f);
+        const float mid_soft = PcInput::ApplyStickCurve(0.56f, 0.12f, 0.6f);
+        const float mid_fast = PcInput::ApplyStickCurve(0.56f, 0.12f, 1.8f);
+        CHECK(std::fabs(mid_lin - 0.5f) < 1e-4f);
+        CHECK(mid_soft > 0.0f && mid_soft < mid_lin);
+        CHECK(mid_fast > mid_lin && mid_fast < 1.0f);
+        CHECK(std::fabs(PcInput::ApplyStickCurve(-0.56f, 0.12f, 1.8f) + mid_fast) < 1e-5f);
+    }
+
+    // 3. Analog mouse steering (opt-in, sensitivity scaling, keyboard priority, clean reset)
+    {
+        PcConfig c;
+        c.mouse_steering = false;
+        PcInput in;
+        in.Init(c);
+        in.SetMouseSteeringActive(true);
+        CHECK(!in.IsMouseSteeringActive());
+
+        c.mouse_steering = true;
+        c.mouse_steer_sensitivity = 1.5f;
+        in.Init(c);
+        in.ToggleMouseSteering();
+        CHECK(in.IsMouseSteeringActive());
+        CHECK(in.HasAnyKeyboardDriveInput());
+        in.OnRelativeMouseMove(100);
+        CHECK(in.MouseSteer() > 0.4f && in.MouseSteer() < 0.7f);
+        CHECK(std::fabs(in.EffectiveSteer() - in.MouseSteer()) < 1e-5f);
+        in.OnRelativeMouseMove(1000);
+        CHECK(std::fabs(in.MouseSteer() - 1.0f) < 1e-5f);
+
+        // Holding keyboard steer takes priority and decays mouse_steer back toward center
+        in.SetKeyState(SDLK_a, true);
+        in.UpdateFrame(0.05f);
+        CHECK(in.EffectiveSteer() < 0.0f);
+        in.SetKeyState(SDLK_a, false);
+
+        in.ResetAllInputs();
+        CHECK(!in.IsMouseSteeringActive());
+        CHECK(in.MouseSteer() == 0.0f);
+    }
+
+    // 4. Mouse-wheel smooth touch-scroll synthesizer
+    {
+        PcConfig c;
+        c.mouse_wheel_scroll = true;
+        PcInput in;
+        in.Init(c);
+        std::vector<TouchSynthEvent> evs;
+        in.OnMouseWheel(0.0f, -1.0f, false, 640.0f, 360.0f, 1280, 720);
+        CHECK(in.IsWheelScrollActive());
+
+        int begins = 0, moves = 0, ends = 0;
+        float first_x = 0.0f, last_x = 0.0f;
+        for (int step = 0; step < 12; ++step) {
+            if (in.StepWheelScroll(0.016f, evs)) {
+                for (const auto& ev : evs) {
+                    CHECK(ev.pointer_id == 1);
+                    if (ev.kind == TouchSynthKind::Begin) { ++begins; first_x = ev.x; }
+                    else if (ev.kind == TouchSynthKind::Move) { ++moves; last_x = ev.x; }
+                    else if (ev.kind == TouchSynthKind::End) { ++ends; last_x = ev.x; }
+                }
+            }
+        }
+        CHECK(begins == 1 && moves >= 3 && ends == 1);
+        CHECK(!in.IsWheelScrollActive());
+        CHECK(last_x < first_x - 140.0f); // strong wheel swipe -> advance carousel right with inertia
+
+        // Shift + wheel produces pure horizontal swipe (dy == 0)
+        in.OnMouseWheel(0.0f, 1.0f, true, 640.0f, 360.0f, 1280, 720);
+        CHECK(in.StepWheelScroll(0.02f, evs));
+        for (const auto& ev : evs) {
+            CHECK(std::fabs(ev.y - 360.0f) < 1e-3f);
+        }
+        // Canceling mid-swipe cleanly emits End so touch pointer never sticks
+        in.CancelWheelScroll(evs);
+        CHECK(evs.size() == 1 && evs[0].kind == TouchSynthKind::End);
+        CHECK(!in.IsWheelScrollActive());
+    }
+
+    // 5. FMOD rumble asset classifier & dual-motor mixer
+    {
+        CHECK(PcInput::ClassifyAudioAsset("audio/sfx/tyre_surface/tyres_ripplestrip.wav") == RumbleSoundKind::Curb);
+        CHECK(PcInput::ClassifyAudioAsset("audio/sfx/tyre_surface/tyres_gravel_roll.wav") == RumbleSoundKind::OffTrackRough);
+        CHECK(PcInput::ClassifyAudioAsset("audio/sfx/tyre_surface/tyres_grass_roll.wav") == RumbleSoundKind::OffTrackGrass);
+        CHECK(PcInput::ClassifyAudioAsset("audio/sfx/car_damage/impact_wall_high_1.wav") == RumbleSoundKind::ImpactHigh);
+        CHECK(PcInput::ClassifyAudioAsset("audio/sfx/car_damage/scrape_wall.wav") == RumbleSoundKind::Scrape);
+        CHECK(PcInput::ClassifyAudioAsset("audio/sfx/gearshifts/gear_shift_up1.wav") == RumbleSoundKind::GearShift);
+        CHECK(PcInput::ClassifyAudioAsset("audio/sfx/menu_sfx/menu_click.wav") == RumbleSoundKind::None);
+        CHECK(PcInput::ClassifyAudioAsset("audio/music/Menu_Music.mp3") == RumbleSoundKind::None);
+        CHECK(PcInput::ClassifyAudioAsset("audio/sfx/tyre_surface/tyres_asphalt_roll.wav") == RumbleSoundKind::None);
+
+        PcConfig c;
+        c.gamepad_rumble = true;
+        c.gamepad_rumble_strength = 0.80f;
+        PcInput in;
+        in.Init(c);
+
+        // Continuous curb channel scales with volume and stops on pause/stop
+        in.OnFmodChannelGroupCreated(0x9001, "Tyres");
+        in.OnFmodSoundCreated(0x1001, "audio/sfx/tyre_surface/tyres_ripplestrip.wav");
+        in.OnFmodPlaySound(0x1001, 0x2001, true);
+        in.OnFmodChannelSetGroup(0x2001, 0x9001);
+        in.OnFmodChannelSetVolume(0x2001, 0.75f);
+        in.UpdateFrame(0.016f);
+        CHECK(in.CurrentRumbleLow() == 0.0f && in.CurrentRumbleHigh() == 0.0f); // still paused
+
+        in.OnFmodChannelSetPaused(0x2001, false);
+        in.UpdateFrame(0.016f);
+        CHECK(in.CurrentRumbleLow() > 0.2f && in.CurrentRumbleHigh() > 0.4f);
+
+        in.OnFmodChannelGroupPaused(0x9001, true);
+        in.UpdateFrame(0.016f);
+        CHECK(in.CurrentRumbleLow() == 0.0f && in.CurrentRumbleHigh() == 0.0f);
+        in.OnFmodChannelStopped(0x2001);
+
+        // One-shot wall impact triggers on unpause and decays cleanly back to zero
+        in.OnFmodSoundCreated(0x1002, "audio/sfx/car_damage/impact_wall_high_2.wav");
+        in.OnFmodPlaySound(0x1002, 0x2002, true);
+        in.OnFmodChannelSetVolume(0x2002, 1.0f);
+        in.OnFmodChannelSetPaused(0x2002, false);
+        in.UpdateFrame(0.016f);
+        CHECK(in.CurrentRumbleLow() > 0.7f && in.CurrentRumbleHigh() > 0.6f);
+        for (int i = 0; i < 30; ++i) in.UpdateFrame(0.016f);
+        CHECK(in.CurrentRumbleLow() == 0.0f && in.CurrentRumbleHigh() == 0.0f);
+
+        // Respects gamepad_rumble = false
+        c.gamepad_rumble = false;
+        in.Init(c);
+        in.TriggerRumblePulse(1.0f, 1.0f, 0.2f);
+        in.UpdateFrame(0.016f);
+        CHECK(in.CurrentRumbleLow() == 0.0f && in.CurrentRumbleHigh() == 0.0f);
+    }
+
+    fs::remove_all(tmp, ec);
+    std::printf("  [PASS] test_mouse_scroll_steer_stick_curve_and_rumble (INI, StickCurve, MouseSteer, WheelScroll, FMOD Rumble)\n");
 }
 
 } // namespace
@@ -701,6 +1190,7 @@ int main() {
     TestDynamicResizeAndSupersamplingFbo();
     TestWindowAutoFitAndModes();
     TestConfigQualityVerboseAndDistTools();
+    TestMouseScrollSteerStickCurveAndRumble();
 
     SDL_Quit();
     std::printf("test_input_resize ALL PASSED\n");

@@ -1,4 +1,5 @@
 #include "java_offline_stubs.h"
+#include "dist_tools.h"
 
 #include <windows.h>
 #include <bcrypt.h>
@@ -47,8 +48,19 @@ std::string ToLowerStr(std::string s) {
 void OpenBrowserUrlIfHttp(const std::string& url) {
     std::string low = ToLowerStr(url);
     if (low.rfind("https://", 0) == 0 || low.rfind("http://", 0) == 0) {
-        std::fprintf(stdout, "[ONLINE] Opening URL in browser: %s\n", url.c_str());
+        std::fprintf(stdout, "[RR3] Opening URL in browser: %s\n", url.c_str());
         ShellExecuteW(nullptr, L"open", Utf8ToWideStr(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+
+void OpenIntentUrlIfHttp(FakeJvm& j, uint64_t intent_handle) {
+    if (!intent_handle) return;
+    auto uri_v = j.GetInstanceField(intent_handle, "data_uri");
+    if (uri_v.AsObj()) {
+        auto ustr_v = j.GetInstanceField(uri_v.AsObj(), "uri");
+        if (ustr_v.AsObj()) {
+            OpenBrowserUrlIfHttp(j.GetStringUtf(ustr_v.AsObj()));
+        }
     }
 }
 
@@ -88,7 +100,7 @@ std::string LoadOrCreateOnlineDeviceUid(const PcConfig& cfg) {
     return GetOrCreateDeviceUid(cfg);
 }
 
-// ---- Backed Java Collection states for HttpRequest_headerCallback (Map<String, List<String>>) ----
+// Java collection backing state for HttpRequest_headerCallback (Map<String, List<String>>)
 struct JavaIterState {
     std::vector<uint64_t> items;
     size_t pos = 0;
@@ -99,6 +111,7 @@ struct JavaHeaderMapState {
 };
 
 struct CloudcellHttpReqState {
+    std::string default_app_version = "14.0.1";
     std::string user_agent;
     std::string method = "GET";
     std::string url;
@@ -183,7 +196,7 @@ CloudcellHttpResult ExecuteWinHttpRequest(const std::shared_ptr<CloudcellHttpReq
     if (extra_buf[0] != L'\0') full_path += extra_buf;
 
     std::string ua = req->user_agent.empty()
-                         ? "RealRacing3/14.0.1 (Linux; Android 12; SM-S918B)"
+                         ? ("RealRacing3/" + req->default_app_version + " (Linux; Android 12; SM-S918B)")
                          : req->user_agent;
     std::wstring wua = Utf8ToWideStr(ua);
     HINTERNET h_sess = WinHttpOpen(wua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -301,7 +314,7 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
     const bool online = cfg.online_mode;
     const std::string device_uid = LoadOrCreateOnlineDeviceUid(cfg);
 
-    // ---- Native C++ Nimble bridge exports imported by libRealRacing3.so ----
+    // Native C++ Nimble bridge exports imported by libRealRacing3.so
     loader.RegisterHostFunction("_ZN2EA6Nimble6getEnvEv", [&jvm](CpuContext& ctx) {
         ctx.SetX(0, jvm.GetJniEnvGuestPtr());
     });
@@ -318,7 +331,7 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         ctx.SetX(0, h);
     });
 
-    // ---- Android & Java Collection utility classes ----
+    // Android and Java collection utility classes
     {
         JniClassDef d;
         d.name = "java/io/File";
@@ -483,6 +496,12 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
     {
         JniClassDef d;
         d.name = "android/content/Intent";
+        d.methods["<init>"] = [](FakeJvm& j, uint64_t self, const auto& a) {
+            if (a.size() >= 2 && a[1].AsObj()) {
+                j.SetInstanceField(self, "data_uri", a[1]);
+            }
+            return JniVal::Void();
+        };
         d.methods["setData"] = [](FakeJvm& j, uint64_t self, const auto& a) {
             if (!a.empty()) j.SetInstanceField(self, "data_uri", a[0]);
             return JniVal::Obj(self);
@@ -500,6 +519,10 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         d.methods["getApplicationContext"] = [](FakeJvm&, uint64_t self, const auto&) {
             return JniVal::Obj(self);
         };
+        d.methods["startActivity"] = [](FakeJvm& j, uint64_t, const auto& a) {
+            if (!a.empty()) OpenIntentUrlIfHttp(j, a[0].AsObj());
+            return JniVal::Void();
+        };
         d.methods["getFilesDir"] = [](FakeJvm& j, uint64_t, const auto&) {
             uint64_t f = j.NewObjectInstance("java/io/File");
             j.SetInstanceField(f, "path", JniVal::Obj(j.NewStringUtf("/storage/rr3")));
@@ -516,9 +539,22 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
     }
     jvm.RegisterJniClass(JniClassDef{"android/app/Activity", "android/content/Context"});
     jvm.RegisterJniClass(JniClassDef{"android/content/res/AssetManager"});
-    jvm.RegisterJniClass(JniClassDef{"com/firemonkeys/cloudcellapi/CC_Activity", "android/app/Activity"});
+    {
+        JniClassDef d;
+        d.name = "com/firemonkeys/cloudcellapi/CC_Activity";
+        d.super_name = "android/app/Activity";
+        d.static_methods["getNetworkConnectivity"] = [online](FakeJvm&, uint64_t, const auto&) {
+            return JniVal::Int(online ? 2 : 1); // CONNECTION_TYPE_WIFI=2, CONNECTION_TYPE_NONE=1
+        };
+        d.static_methods["getMobileNetworkGeneration"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Int(0); };
+        d.static_methods["getActivity"] = [&firemint](FakeJvm&, uint64_t, const auto&) {
+            return JniVal::Obj(firemint.MainActivityHandle());
+        };
+        d.static_methods["canCallSuspendResume"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
+        jvm.RegisterJniClass(std::move(d));
+    }
 
-    // ---- NetworkStatusMonitor (CONNECTION_TYPE_NONE=1, CONNECTION_TYPE_WIFI=2) ----
+    // NetworkStatusMonitor (CONNECTION_TYPE_NONE=1, CONNECTION_TYPE_WIFI=2)
     {
         JniClassDef d;
         d.name = "com/firemonkeys/cloudcellapi/NetworkStatusMonitor";
@@ -531,7 +567,7 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         jvm.RegisterJniClass(std::move(d));
     }
 
-    // ---- CC_Component ----
+    // CC_Component
     {
         JniClassDef d;
         d.name = "com/firemonkeys/cloudcellapi/CC_Component";
@@ -561,14 +597,8 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         d.static_methods["stopDownloadService"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
         d.static_methods["setServiceStarted"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
         d.static_methods["openSettings"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
-        d.static_methods["staticStartActivity"] = [online](FakeJvm& j, uint64_t, const auto& a) {
-            if (online && !a.empty()) {
-                auto uri_v = j.GetInstanceField(a[0].AsObj(), "data_uri");
-                if (uri_v.AsObj()) {
-                    auto ustr_v = j.GetInstanceField(uri_v.AsObj(), "uri");
-                    if (ustr_v.AsObj()) OpenBrowserUrlIfHttp(j.GetStringUtf(ustr_v.AsObj()));
-                }
-            }
+        d.static_methods["staticStartActivity"] = [](FakeJvm& j, uint64_t, const auto& a) {
+            if (!a.empty()) OpenIntentUrlIfHttp(j, a[0].AsObj());
             return JniVal::Void();
         };
         d.static_methods["getStaticSystemService"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Obj(0); };
@@ -577,7 +607,7 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         jvm.RegisterJniClass(std::move(d));
     }
 
-    // ---- GetInfo ----
+    // GetInfo
     {
         JniClassDef d;
         d.name = "com/firemonkeys/cloudcellapi/util/GetInfo";
@@ -596,7 +626,8 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         d.static_methods["GetDeviceModel"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("SM-S918B")); };
         d.static_methods["GetDeviceBrand"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("samsung")); };
         d.static_methods["GetDeviceFirmwareVersion"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("12")); };
-        d.static_methods["GetBuildVersion"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("14.0.1")); };
+        const std::string build_ver = DetectInstalledGameVersion(cfg);
+        d.static_methods["GetBuildVersion"] = [build_ver](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf(build_ver)); };
         d.static_methods["GetDeviceMacAddress"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("00:00:00:00:00:00")); };
         d.static_methods["GetPackageName"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("com.ea.games.r3_row")); };
         d.static_methods["GetIsAmazonDevice"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(false); };
@@ -626,7 +657,7 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         jvm.RegisterJniClass(std::move(d));
     }
 
-    // ---- Cloudcell HttpRequest (offline: blocks all requests; online: real async WinHTTP!) ----
+    // Cloudcell HttpRequest (blocks requests offline; uses async WinHTTP when online)
     {
         JniClassDef d;
         d.name = "com/firemonkeys/cloudcellapi/HttpRequest";
@@ -643,9 +674,11 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         // HttpRequest.init(String ua, String method, String url, byte[] data, int readCap,
         //                  long cbPtr, boolean failOnErr, double serverTime, boolean sslCheck,
         //                  boolean addDefaultHeaders, int timeoutSec)
-        d.methods["init"] = [online, get_req](FakeJvm& j, uint64_t self, const auto& a) {
+        const std::string http_app_ver = DetectInstalledGameVersion(cfg);
+        d.methods["init"] = [online, get_req, http_app_ver](FakeJvm& j, uint64_t self, const auto& a) {
             auto st = get_req(j, self);
             if (!st) return JniVal::Void();
+            st->default_app_version = http_app_ver;
             st->user_agent = a.size() > 0 ? j.GetStringUtf(a[0].AsObj()) : "";
             st->method = a.size() > 1 ? j.GetStringUtf(a[1].AsObj()) : "GET";
             st->url = a.size() > 2 ? j.GetStringUtf(a[2].AsObj()) : "";
@@ -685,19 +718,25 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
             }
             if (st->posted.exchange(true)) return JniVal::Void();
 
-            const uint64_t err_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_HttpRequest_errorCallback");
-            const uint64_t hdr_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_HttpRequest_headerCallback");
-            const uint64_t data_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_HttpRequest_dataCallback");
-            const uint64_t done_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_HttpRequest_completeCallback");
+            uint64_t err_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_HttpRequest_errorCallback");
+            uint64_t hdr_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_HttpRequest_headerCallback");
+            uint64_t data_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_HttpRequest_dataCallback");
+            uint64_t done_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_HttpRequest_completeCallback");
+            if (!err_cb) err_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_CC_1HttpRequest_1Class_errorCallback");
+            if (!hdr_cb) hdr_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_CC_1HttpRequest_1Class_headerCallback");
+            if (!data_cb) data_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_CC_1HttpRequest_1Class_dataCallback");
+            if (!done_cb) done_cb = loader.FindExport("Java_com_firemonkeys_cloudcellapi_CC_1HttpRequest_1Class_completeCallback");
 
             if (!online) {
                 if (err_cb) {
                     j.PinHandle(self);
                     firemint.PostGlCallback([&j, err_cb, self, st]() {
                         if (!st->closed.load(std::memory_order_acquire)) {
-                            j.Cpu().CallGuest(err_cb, {
-                                j.GetJniEnvGuestPtr(), self,
-                                static_cast<uint64_t>(st->native_ptr), static_cast<uint64_t>(-1LL)
+                            j.Cpu().CallGuestTyped(err_cb, {
+                                GuestCallArg::Ptr(j.GetJniEnvGuestPtr()),
+                                GuestCallArg::Ptr(self),
+                                GuestCallArg::U64(static_cast<uint64_t>(st->native_ptr)),
+                                GuestCallArg::I32(-1)
                             });
                         }
                     });
@@ -718,23 +757,32 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
                     const uint64_t env = j.GetJniEnvGuestPtr();
                     const uint64_t nptr = static_cast<uint64_t>(st->native_ptr);
                     if (!result->network_ok) {
-                        if (err_cb) j.Cpu().CallGuest(err_cb, {env, self, nptr, static_cast<uint64_t>(-1LL)});
+                        if (err_cb) {
+                            j.Cpu().CallGuestTyped(err_cb, {
+                                GuestCallArg::Ptr(env), GuestCallArg::Ptr(self),
+                                GuestCallArg::U64(nptr), GuestCallArg::I32(-1)
+                            });
+                        }
                         return;
                     }
                     if (hdr_cb) {
                         auto hmap = std::make_shared<JavaHeaderMapState>();
                         hmap->entries = result->resp_headers;
                         uint64_t map_obj = j.NewObjectInstance("java/util/Map", hmap);
-                        j.Cpu().CallGuest(hdr_cb, {
-                            env, self, nptr,
-                            static_cast<uint64_t>(static_cast<uint32_t>(result->content_length)),
-                            map_obj
+                        j.Cpu().CallGuestTyped(hdr_cb, {
+                            GuestCallArg::Ptr(env), GuestCallArg::Ptr(self),
+                            GuestCallArg::U64(nptr),
+                            GuestCallArg::I32(static_cast<int32_t>(result->content_length)),
+                            GuestCallArg::Ptr(map_obj)
                         });
                     }
                     if (st->closed.load(std::memory_order_acquire)) return;
                     if (st->fail_on_error_status && result->http_status >= 400) {
                         if (err_cb) {
-                            j.Cpu().CallGuest(err_cb, {env, self, nptr, static_cast<uint64_t>(result->http_status)});
+                            j.Cpu().CallGuestTyped(err_cb, {
+                                GuestCallArg::Ptr(env), GuestCallArg::Ptr(self),
+                                GuestCallArg::U64(nptr), GuestCallArg::I32(result->http_status)
+                            });
                         }
                         return;
                     }
@@ -744,12 +792,19 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
                             if (st->closed.load(std::memory_order_acquire)) return;
                             const size_t n = std::min(cap, result->resp_body.size() - off);
                             uint64_t jba = j.NewByteArray(result->resp_body.data() + off, n);
-                            j.Cpu().CallGuest(data_cb, {env, self, nptr, jba, static_cast<uint64_t>(n)});
+                            j.Cpu().CallGuestTyped(data_cb, {
+                                GuestCallArg::Ptr(env), GuestCallArg::Ptr(self),
+                                GuestCallArg::U64(nptr), GuestCallArg::Ptr(jba),
+                                GuestCallArg::I32(static_cast<int32_t>(n))
+                            });
                         }
                     }
                     if (st->closed.load(std::memory_order_acquire)) return;
                     if (done_cb) {
-                        j.Cpu().CallGuest(done_cb, {env, self, nptr, static_cast<uint64_t>(result->http_status)});
+                        j.Cpu().CallGuestTyped(done_cb, {
+                            GuestCallArg::Ptr(env), GuestCallArg::Ptr(self),
+                            GuestCallArg::U64(nptr), GuestCallArg::I32(result->http_status)
+                        });
                     }
                 });
             }).detach();
@@ -777,10 +832,13 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
             auto st = get_req(j, self);
             return JniVal::Int(st ? st->timeout_ms : 30000);
         };
+        JniClassDef legacy_http = d;
+        legacy_http.name = "com/firemonkeys/cloudcellapi/CC_HttpRequest_Class";
         jvm.RegisterJniClass(std::move(d));
+        jvm.RegisterJniClass(std::move(legacy_http));
     }
 
-    // ---- Cloudcell Logging ----
+    // Cloudcell logging
     {
         JniClassDef d;
         d.name = "com/firemonkeys/cloudcellapi/Logging";
@@ -801,13 +859,16 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
         jvm.RegisterJniClass(std::move(d));
     }
 
-    // ---- AndroidAccountManager / GooglePlayWorker / FacebookWorker / AssetManagerService / Prompts / UI ----
+    // AndroidAccountManager, GooglePlayWorker, FacebookWorker, AssetManagerService, Prompts, UI
     {
         JniClassDef d;
         d.name = "com/firemonkeys/cloudcellapi/AndroidAccountManager";
         uint64_t inst = jvm.NewObjectInstance("com/firemonkeys/cloudcellapi/AndroidAccountManager");
         jvm.PinHandle(inst);
         d.static_methods["getInstance"] = [inst](FakeJvm&, uint64_t, const auto&) { return JniVal::Obj(inst); };
+        d.methods["Constructor"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
+        d.methods["IsLoggedIn"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(false); };
+        d.methods["Login"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
         d.methods["isLoggedIn"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(false); };
         d.methods["getAccountName"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("")); };
         d.methods["getAccountType"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("")); };
@@ -852,28 +913,72 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
     {
         JniClassDef d;
         d.name = "com/firemonkeys/cloudcellapi/UserInterfaceManager";
-        d.methods["WebBrowserCreate"] = [](FakeJvm& j, uint64_t, const auto&) {
-            return JniVal::Obj(j.NewObjectInstance("java/lang/Object"));
+        auto wb_create = [](FakeJvm& j, uint64_t, const auto&) {
+            uint64_t h = j.NewObjectInstance("android/webkit/WebView");
+            j.PinHandle(h);
+            return JniVal::Obj(h);
         };
-        d.methods["WebBrowserOpenUrl"] = [online](FakeJvm& j, uint64_t, const auto& a) {
-            if (online && a.size() >= 3) {
-                std::string full = j.GetStringUtf(a[1].AsObj()) + j.GetStringUtf(a[2].AsObj());
+        auto wb_open = [](FakeJvm& j, uint64_t, const auto& a) {
+            if (a.size() >= 3) {
+                std::string base = j.GetStringUtf(a[1].AsObj());
+                std::string path = j.GetStringUtf(a[2].AsObj());
+                std::string full = (!path.empty() &&
+                                    (path.rfind("http://", 0) == 0 || path.rfind("https://", 0) == 0))
+                                       ? path
+                                       : (base + path);
                 OpenBrowserUrlIfHttp(full);
+            } else if (a.size() >= 2) {
+                OpenBrowserUrlIfHttp(j.GetStringUtf(a[1].AsObj()));
+            } else if (a.size() == 1) {
+                OpenBrowserUrlIfHttp(j.GetStringUtf(a[0].AsObj()));
             }
             return JniVal::Void();
         };
+        d.methods["WebBrowserCreate"] = wb_create;
+        d.static_methods["WebBrowserCreate"] = wb_create;
+        d.methods["WebBrowserOpenUrl"] = wb_open;
+        d.static_methods["WebBrowserOpenUrl"] = wb_open;
+        jvm.RegisterJniClass(std::move(d));
+    }
+    jvm.RegisterJniClass(JniClassDef{"android/webkit/WebView"});
+    {
+        JniClassDef d;
+        d.name = "com/ea/nimble/WebView";
+        auto open_any = [](FakeJvm& j, uint64_t, const auto& a) {
+            for (const auto& arg : a) {
+                std::string s = j.GetStringUtf(arg.AsObj());
+                if (!s.empty()) OpenBrowserUrlIfHttp(s);
+            }
+            return JniVal::Void();
+        };
+        d.methods["display"] = open_any;
+        d.static_methods["display"] = open_any;
+        d.methods["show"] = open_any;
+        d.static_methods["show"] = open_any;
         jvm.RegisterJniClass(std::move(d));
     }
 
-    // ---- Nimble / Push / GluAnalytics / Ads / Notifications (offline no-op stubs) ----
+    // Nimble, Push, GluAnalytics, Ads, Notifications (offline no-op stubs)
     const char* kStubClasses[] = {
         "com/ea/nimble/bridge/NimbleCppComponentRegistrar",
         "com/ea/nimble/INimbleLocalNotifications",
         "com/ea/nimble/NimbleLocalNotifications",
         "com/ea/nimble/pushtng/IPushNotification",
         "com/ea/nimble/pushtng/PushNotification",
+        "com/firemint/realracing/Fiksu",
+        "com/firemint/realracing/NimbleManager",
         "com/firemint/realracing/GoogleNativeAdManager",
         "com/firemint/realracing/LocalNotificationsCenter",
+        "com/firemonkeys/cloudcellapi/UserInterfaceManager_Class",
+        "com/firemonkeys/cloudcellapi/CC_AmazonStoreWorker_Class",
+        "com/firemonkeys/cloudcellapi/CC_AppPromptManager_Class",
+        "com/firemonkeys/cloudcellapi/CC_FacebookWorker_Class",
+        "com/firemonkeys/cloudcellapi/CC_GCM_Helper_Class",
+        "com/firemonkeys/cloudcellapi/CC_GoogleAdManager_Class",
+        "com/firemonkeys/cloudcellapi/CC_GooglePlusWorker_Class",
+        "com/firemonkeys/cloudcellapi/CC_GoogleStoreServiceV3_Class",
+        "com/firemonkeys/cloudcellapi/Consts",
+        "com/firemonkeys/cloudcellapi/util/SkuDetails",
         "com/glu/plugins/gluanalytics/AnalyticsFactory",
         "com/glu/plugins/gluanalytics/GeoLocation",
         "com/glu/plugins/gluanalytics/PerfMeasure",
@@ -887,10 +992,44 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
     for (const char* nm : kStubClasses) {
         JniClassDef d;
         d.name = nm;
+        auto noop = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
+        auto ret_false = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(false); };
+        auto ret_empty = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("")); };
         if (std::string(nm) == "com/ea/nimble/bridge/NimbleCppComponentRegistrar") {
-            d.static_methods["register"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
+            d.static_methods["register"] = noop;
+        } else if (std::string(nm) == "com/firemint/realracing/Fiksu") {
+            d.static_methods["initialize"] = noop;
+            d.static_methods["uploadPurchaseEvent"] = noop;
+            d.static_methods["updateClientID"] = noop;
+        } else if (std::string(nm) == "com/firemint/realracing/NimbleManager") {
+            d.static_methods["setEnableTracking"] = noop;
+            d.static_methods["uploadMtxEvent"] = noop;
+            d.static_methods["getEADeviceID"] = ret_empty;
+            d.static_methods["getSynergyID"] = ret_empty;
+        } else if (std::string(nm) == "com/firemonkeys/cloudcellapi/CC_FacebookWorker_Class") {
+            d.methods["Constructor"] = noop;
+            d.methods["GetSessionValid"] = ret_false;
+            d.methods["GetLoginInProgress"] = ret_false;
+            d.methods["Login"] = noop;
+            d.methods["Logout"] = noop;
+        } else if (std::string(nm) == "com/firemonkeys/cloudcellapi/CC_GooglePlusWorker_Class") {
+            d.methods["Constructor"] = noop;
+            d.methods["GetLoginInProgress"] = ret_false;
+            d.methods["GetSessionValid"] = ret_false;
+            d.methods["GetSessionChanged"] = ret_false;
+            d.methods["GetPersonId"] = ret_empty;
+            d.methods["GetPersonName"] = ret_empty;
+            d.methods["Login"] = noop;
+            d.methods["Logout"] = noop;
+        } else if (std::string(nm) == "com/firemonkeys/cloudcellapi/CC_GoogleStoreServiceV3_Class" ||
+                   std::string(nm) == "com/firemonkeys/cloudcellapi/CC_GoogleAdManager_Class") {
+            d.methods["Constructor"] = noop;
+        } else if (std::string(nm) == "com/firemonkeys/cloudcellapi/CC_GCM_Helper_Class") {
+            d.methods["setSenderID"] = noop;
+            d.methods["RegisterApplicationForPushNotifications"] = noop;
+        } else if (std::string(nm) == "com/firemonkeys/cloudcellapi/Consts") {
+            d.static_methods["enableLog"] = noop;
         } else if (std::string(nm) == "com/firemint/realracing/LocalNotificationsCenter") {
-            auto noop = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
             d.static_methods["showNotification"] = noop;
             d.static_methods["CancelAllNotifications"] = noop;
             d.static_methods["CancelNotification"] = noop;
@@ -902,6 +1041,17 @@ void RegisterOfflineStubs(ElfLoader& loader, FakeJvm& jvm, FiremintRuntime& fire
             d.methods["sendHTTPRequest"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
             d.methods["scheduleEvent"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
             d.methods["downloadFile"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
+            auto open_url = [](FakeJvm& j, uint64_t, const auto& a) {
+                for (const auto& arg : a) {
+                    std::string s = j.GetStringUtf(arg.AsObj());
+                    if (!s.empty()) OpenBrowserUrlIfHttp(s);
+                }
+                return JniVal::Void();
+            };
+            d.methods["openURL"] = open_url;
+            d.static_methods["openURL"] = open_url;
+            d.methods["showWebView"] = open_url;
+            d.static_methods["showWebView"] = open_url;
         }
         jvm.RegisterJniClass(std::move(d));
     }

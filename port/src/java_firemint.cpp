@@ -1,4 +1,5 @@
 #include "java_firemint.h"
+#include "dist_tools.h"
 #include "java_offline_stubs.h"
 
 #include <windows.h>
@@ -57,10 +58,15 @@ void BlitGlyphAlpha(const RECT& rb, const std::vector<uint8_t>& alpha, int dst_w
             if (dst_texels == 4) {
                 if (!a) continue;
                 uint8_t* p = dst + (static_cast<size_t>(row) * dst_w + col) * 4;
-                p[0] = 255;
-                p[1] = 255;
-                p[2] = 255;
-                p[3] = std::max(p[3], a);
+                // Premultiplied alpha (a, a, a, a) matching Android ARGB_4444/ARGB_8888 +
+                // GLUtils.texImage2D. RR3 blends GlyphVector with GL_ONE, GL_ONE_MINUS_SRC_ALPHA;
+                // straight (255,255,255,a) produces bright white pixelated halos on anti-aliased
+                // text and r3_decals.ttf icons (fixed upstream in v1.3.0).
+                const uint8_t na = std::max(p[3], a);
+                p[0] = na;
+                p[1] = na;
+                p[2] = na;
+                p[3] = na;
             } else {
                 dst[static_cast<size_t>(row) * dst_w + col] = a;
             }
@@ -361,7 +367,7 @@ struct FontState {
                     break;
                 }
             }
-            // If still missing anywhere on the system, skip instead of drawing an ugly [X] box.
+            // Skip codepoints not found in any font so we do not draw a missing-glyph box.
             (void)resolved;
         }
         return total;
@@ -371,7 +377,7 @@ struct FontState {
         return ResolveGlyphs(cps, out);
     }
 
-    // Fast tight ink bounding box (screen Y-down, baseline at y=0) via GetDesignGlyphMetrics — zero rasterization!
+    // Tight ink bounds (screen Y-down, baseline at y=0) via GetDesignGlyphMetrics without rasterizing.
     bool MeasureTightBounds(const std::vector<uint32_t>& cps, std::vector<ResolvedGlyph>& out,
                             float& out_advance, RECT& out_bounds) const {
         out_advance = ResolveGlyphs(cps, out);
@@ -449,6 +455,68 @@ struct FontState {
 
         hr = analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_CLEARTYPE_3x1, &out_bounds);
         if (FAILED(hr) || out_bounds.right <= out_bounds.left || out_bounds.bottom <= out_bounds.top) {
+            analysis->Release();
+            analysis = nullptr;
+
+            // DirectWrite skips ClearType textures for oversized glyphs (e.g. large r3_decals.ttf icons).
+            // Supersample 2x with ALIASED_1x1 and box-filter down to smooth the edges.
+            if (run.fontEmSize <= 256.0f) {
+                std::vector<float> ss_advs(advs.size());
+                for (size_t i = 0; i < advs.size(); ++i) ss_advs[i] = adv_ptr[i] * 2.0f;
+                DWRITE_GLYPH_RUN ss_run = run;
+                ss_run.fontEmSize = run.fontEmSize * 2.0f;
+                ss_run.glyphAdvances = ss_advs.data();
+                IDWriteGlyphRunAnalysis* ss_an = nullptr;
+                HRESULT ss_hr = factory->CreateGlyphRunAnalysis(
+                    &ss_run, 1.0f, &xform,
+                    DWRITE_RENDERING_MODE_ALIASED,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                    origin_x * 2.0f, origin_y * 2.0f, &ss_an);
+                RECT ss_rb{};
+                if (SUCCEEDED(ss_hr) && ss_an &&
+                    SUCCEEDED(ss_an->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &ss_rb)) &&
+                    ss_rb.right > ss_rb.left && ss_rb.bottom > ss_rb.top) {
+                    int sw = ss_rb.right - ss_rb.left;
+                    int sh = ss_rb.bottom - ss_rb.top;
+                    std::vector<uint8_t> ss_a(static_cast<size_t>(sw) * sh, 0);
+                    if (SUCCEEDED(ss_an->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &ss_rb,
+                                                            ss_a.data(), static_cast<UINT32>(ss_a.size())))) {
+                        ss_an->Release();
+                        int dl = (ss_rb.left >= 0) ? (ss_rb.left / 2) : ((ss_rb.left - 1) / 2);
+                        int dt = (ss_rb.top >= 0) ? (ss_rb.top / 2) : ((ss_rb.top - 1) / 2);
+                        int dr = (ss_rb.right >= 0) ? ((ss_rb.right + 1) / 2) : (ss_rb.right / 2);
+                        int db = (ss_rb.bottom >= 0) ? ((ss_rb.bottom + 1) / 2) : (ss_rb.bottom / 2);
+                        int dw = std::max(1, dr - dl);
+                        int dh = std::max(1, db - dt);
+                        out_bounds = RECT{dl, dt, dl + dw, dt + dh};
+                        out_alpha.assign(static_cast<size_t>(dw) * dh, 0);
+                        for (int y = 0; y < dh; ++y) {
+                            for (int x = 0; x < dw; ++x) {
+                                uint32_t sum = 0;
+                                for (int sy = 0; sy < 2; ++sy) {
+                                    int iy = (dt + y) * 2 + sy - ss_rb.top;
+                                    if (iy < 0 || iy >= sh) continue;
+                                    for (int sx = 0; sx < 2; ++sx) {
+                                        int ix = (dl + x) * 2 + sx - ss_rb.left;
+                                        if (ix < 0 || ix >= sw) continue;
+                                        sum += ss_a[static_cast<size_t>(iy) * sw + ix];
+                                    }
+                                }
+                                out_alpha[static_cast<size_t>(y) * dw + x] = static_cast<uint8_t>(sum / 4);
+                            }
+                        }
+                        return true;
+                    }
+                }
+                if (ss_an) ss_an->Release();
+            }
+
+            hr = factory->CreateGlyphRunAnalysis(
+                &run, 1.0f, &xform,
+                DWRITE_RENDERING_MODE_ALIASED,
+                DWRITE_MEASURING_MODE_NATURAL,
+                origin_x, origin_y, &analysis);
+            if (FAILED(hr) || !analysis) return false;
             hr = analysis->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &out_bounds);
             if (FAILED(hr) || out_bounds.right <= out_bounds.left || out_bounds.bottom <= out_bounds.top) {
                 analysis->Release();
@@ -556,8 +624,10 @@ struct GlyphVectorState {
     float total_h = 0.0f;
     int align = 0; // 0=left, 1=right, 2=center
     bool is_paragraph = false;
+    bool legacy_metrics = false;   // Pre-pixelTopOffset GlyphVector ABI (e.g. RR3 v7.6.0)
     RECT tight_bounds{0, 0, 1, 1}; // Single-line Paint.getTextBounds equivalent (baseline at y=0)
     float pixel_top_offset = 0.0f; // Paragraph line-0 ink top offset from layout top
+    float legacy_bounds_top = 0.0f; // Legacy m_bounds.top for paragraph canvas translation
 };
 
 } // namespace
@@ -592,7 +662,7 @@ void FiremintRuntime::RegisterClasses() {
     asset_manager_handle_ = jvm_.NewObjectInstance("android/content/res/AssetManager");
     jvm_.PinHandle(asset_manager_handle_);
 
-    // ---- MainActivity ----
+    // MainActivity
     {
         JniClassDef d;
         d.name = "com/firemint/realracing/MainActivity";
@@ -655,7 +725,11 @@ void FiremintRuntime::RegisterClasses() {
                 uint64_t fn = loader_.FindExport("Java_com_firemint_realracing_MainActivity_alertMessageExecuteCallback");
                 if (fn) {
                     PostGlCallback([this, fn, cb0]() {
-                        cpu_.CallGuest(fn, {jvm_.GetJniEnvGuestPtr(), main_activity_handle_, static_cast<uint64_t>(cb0)});
+                        cpu_.CallGuestTyped(fn, {
+                            GuestCallArg::Ptr(jvm_.GetJniEnvGuestPtr()),
+                            GuestCallArg::Ptr(main_activity_handle_),
+                            GuestCallArg::U64(static_cast<uint64_t>(cb0))
+                        });
                     });
                 }
             }
@@ -742,7 +816,7 @@ void FiremintRuntime::RegisterClasses() {
         jvm_.SetStaticField("com/firemint/realracing/MainActivity", "instance", JniVal::Obj(main_activity_handle_));
     }
 
-    // ---- AppProxy ----
+    // AppProxy
     {
         JniClassDef d;
         d.name = "com/firemint/realracing/AppProxy";
@@ -751,7 +825,7 @@ void FiremintRuntime::RegisterClasses() {
         jvm_.RegisterJniClass(std::move(d));
     }
 
-    // ---- TextureInfo ----
+    // TextureInfo
     {
         JniClassDef d;
         d.name = "com/firemint/realracing/TextureInfo";
@@ -763,7 +837,7 @@ void FiremintRuntime::RegisterClasses() {
         jvm_.RegisterJniClass(std::move(d));
     }
 
-    // ---- Platform ----
+    // Platform
     {
         JniClassDef d;
         d.name = "com/firemint/realracing/Platform";
@@ -784,10 +858,13 @@ void FiremintRuntime::RegisterClasses() {
         d.static_methods["getScreenSize"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Int(3); };
         d.static_methods["getScreenSizeName"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("large")); };
         d.static_methods["getScreenRotation"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Int(0); };
-        d.static_methods["getSupportedAbis"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("arm64-v8a")); };
+        d.static_methods["getSupportedAbis"] = [this](FakeJvm& j, uint64_t, const auto&) {
+            return JniVal::Obj(j.NewStringUtf(cpu_.IsArm32() ? "armeabi-v7a,armeabi" : "arm64-v8a,armeabi-v7a,armeabi"));
+        };
+        const std::string app_version = DetectInstalledGameVersion(cfg_);
         d.static_methods["getPackageName"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("com.ea.games.r3_row")); };
         d.static_methods["getAppName"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("Real Racing 3 PC Port")); };
-        d.static_methods["getAppVersion"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("14.0.1")); };
+        d.static_methods["getAppVersion"] = [app_version](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf(app_version)); };
         d.static_methods["getAppInstallTime"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Long(1700000000000LL); };
         d.static_methods["getAppPath"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("/storage/rr3/base.apk")); };
         d.static_methods["getOsVersion"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("12")); };
@@ -797,7 +874,10 @@ void FiremintRuntime::RegisterClasses() {
         };
         d.static_methods["getExternalStorageState"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Int(2); };
         d.static_methods["getExternalStorageDir"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("/storage/rr3")); };
+        d.static_methods["getInternalStorageDir"] = [](FakeJvm& j, uint64_t, const auto&) { return JniVal::Obj(j.NewStringUtf("/storage/rr3")); };
         d.static_methods["getLegacyExternalStorageDirPath"] = d.static_methods["getExternalStorageDir"];
+        d.static_methods["saveImage"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(true); };
+        d.static_methods["testFunc"] = [](FakeJvm&, uint64_t, const auto& a) { return a.empty() ? JniVal::Int(0) : a[0]; };
         d.static_methods["ShouldUseLegacyExternalFilesDir"] = [](FakeJvm& j, uint64_t, const auto&) {
             uint64_t b = j.NewObjectInstance("java/lang/Boolean");
             j.SetInstanceField(b, "value", JniVal::Bool(false));
@@ -825,22 +905,22 @@ void FiremintRuntime::RegisterClasses() {
         d.static_methods["toggleIdleMode"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
         d.static_methods["memoryProbe"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
         d.static_methods["exitApp"] = [this](FakeJvm&, uint64_t, const auto&) { should_exit_ = true; return JniVal::Void(); };
-        d.static_methods["openURL"] = [this](FakeJvm& j, uint64_t, const auto& a) {
+        d.static_methods["openURL"] = [](FakeJvm& j, uint64_t, const auto& a) {
             if (!a.empty()) {
                 std::string url = j.GetStringUtf(a[0].AsObj());
                 std::string low = url;
                 std::transform(low.begin(), low.end(), low.begin(),
                                [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (cfg_.online_mode && (low.rfind("https://", 0) == 0 || low.rfind("http://", 0) == 0)) {
+                if (low.rfind("https://", 0) == 0 || low.rfind("http://", 0) == 0) {
                     int wlen = MultiByteToWideChar(CP_UTF8, 0, url.c_str(), static_cast<int>(url.size()), nullptr, 0);
                     if (wlen > 0) {
                         std::wstring wurl(static_cast<size_t>(wlen), L'\0');
                         MultiByteToWideChar(CP_UTF8, 0, url.c_str(), static_cast<int>(url.size()), wurl.data(), wlen);
-                        std::fprintf(stdout, "[ONLINE] Platform.openURL -> %s\n", url.c_str());
+                        std::fprintf(stdout, "[RR3] Opening URL in browser: %s\n", url.c_str());
                         ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     }
                 } else if (IsVerboseLogging()) {
-                    std::fprintf(stdout, "[OFFLINE] Platform.openURL suppressed: %s\n", url.c_str());
+                    std::fprintf(stdout, "[RR3] Platform.openURL ignored non-HTTP URI: %s\n", url.c_str());
                 }
             }
             return JniVal::Void();
@@ -870,7 +950,11 @@ void FiremintRuntime::RegisterClasses() {
                 uint64_t fn = loader_.FindExport("Java_com_firemint_realracing_MainActivity_alertMessageExecuteCallback");
                 if (fn) {
                     PostGlCallback([this, fn, cb0]() {
-                        cpu_.CallGuest(fn, {jvm_.GetJniEnvGuestPtr(), main_activity_handle_, static_cast<uint64_t>(cb0)});
+                        cpu_.CallGuestTyped(fn, {
+                            GuestCallArg::Ptr(jvm_.GetJniEnvGuestPtr()),
+                            GuestCallArg::Ptr(main_activity_handle_),
+                            GuestCallArg::U64(static_cast<uint64_t>(cb0))
+                        });
                     });
                 }
             }
@@ -916,12 +1000,20 @@ void FiremintRuntime::RegisterClasses() {
             int tex_w = NextPOT(w);
             int tex_h = NextPOT(h);
 
-            // Flip Y and place at (0, tex_h - h) matching Platform.java:558-572
+            // Flip Y and premultiply RGB by alpha (matches Android BitmapFactory + GLUtils.texSubImage2D)
             std::vector<uint8_t> flipped(static_cast<size_t>(w) * h * 4);
             for (int y = 0; y < h; ++y) {
-                std::memcpy(flipped.data() + static_cast<size_t>(h - 1 - y) * w * 4,
-                            pixels + static_cast<size_t>(y) * w * 4,
-                            static_cast<size_t>(w) * 4);
+                const uint8_t* src_row = pixels + static_cast<size_t>(y) * w * 4;
+                uint8_t* dst_row = flipped.data() + static_cast<size_t>(h - 1 - y) * w * 4;
+                for (int x = 0; x < w; ++x) {
+                    const uint8_t* sp = src_row + static_cast<size_t>(x) * 4;
+                    uint8_t* dp = dst_row + static_cast<size_t>(x) * 4;
+                    const uint32_t a = sp[3];
+                    dp[0] = static_cast<uint8_t>((sp[0] * a + 127) / 255);
+                    dp[1] = static_cast<uint8_t>((sp[1] * a + 127) / 255);
+                    dp[2] = static_cast<uint8_t>((sp[2] * a + 127) / 255);
+                    dp[3] = static_cast<uint8_t>(a);
+                }
             }
             stbi_image_free(pixels);
 
@@ -951,7 +1043,7 @@ void FiremintRuntime::RegisterClasses() {
         jvm_.RegisterJniClass(std::move(d));
     }
 
-    // ---- Font (DirectWrite backed) ----
+    // Font (DirectWrite backed)
     {
         JniClassDef d;
         d.name = "com/firemint/realracing/Font";
@@ -1069,7 +1161,7 @@ void FiremintRuntime::RegisterClasses() {
         jvm_.RegisterJniClass(std::move(d));
     }
 
-    // ---- GlyphVector (DirectWrite layout + GL texture upload) ----
+    // GlyphVector (DirectWrite layout and GL texture upload)
     {
         JniClassDef d;
         d.name = "com/firemint/realracing/GlyphVector";
@@ -1086,8 +1178,8 @@ void FiremintRuntime::RegisterClasses() {
         d.default_fields["texWidth"] = JniVal::Int(0);
         d.default_fields["texHeight"] = JniVal::Int(0);
 
-        // Exact GlyphVector.java:54-78 contract: single-line tight ink bounds (critical for r3_symbols.ttf
-        // where hhea.ascent=5628 vs glyph height ~2000!).
+        // Matches GlyphVector.java:54-78: single-line tight ink bounds (matters for r3_symbols.ttf
+        // where hhea.ascent=5628 and glyph height is ~2000).
         d.methods["init"] = [](FakeJvm& j, uint64_t self, const auto& a) {
             if (a.size() < 2) return JniVal::Void();
             auto obj = j.GetJniObject(self);
@@ -1119,14 +1211,19 @@ void FiremintRuntime::RegisterClasses() {
                 rb.right = std::max(1, static_cast<int>(std::ceil(lw)));
                 rb.bottom = std::max(1, static_cast<int>(std::ceil(gv->font->descent)));
             }
+            const bool modern_gv =
+                j.HasResolvedField("com/firemint/realracing/GlyphVector", "pixelTopOffset", "F") ||
+                j.HasResolvedField("com/firemint/realracing/GlyphVector", "pixelBoundsW", "F");
+            gv->legacy_metrics = !modern_gv;
             gv->tight_bounds = rb;
             float bw = static_cast<float>(std::max<LONG>(1, rb.right - rb.left));
             float bh = static_cast<float>(std::max<LONG>(1, rb.bottom - rb.top));
             gv->max_line_w = bw;
             gv->total_h = bh;
 
+            // Modern RR3 (v14.0.1+) uses offsetY = -m_bounds.bottom; legacy RR3 (v7.6.0) uses -m_bounds.top.
             j.SetInstanceField(self, "offsetX", JniVal::Float(static_cast<float>(-rb.left)));
-            j.SetInstanceField(self, "offsetY", JniVal::Float(static_cast<float>(-rb.bottom)));
+            j.SetInstanceField(self, "offsetY", JniVal::Float(static_cast<float>(modern_gv ? -rb.bottom : -rb.top)));
             j.SetInstanceField(self, "boundsW", JniVal::Float(bw));
             j.SetInstanceField(self, "boundsH", JniVal::Float(bh));
             j.SetInstanceField(self, "pixelBoundsW", JniVal::Float(bw));
@@ -1238,6 +1335,11 @@ void FiremintRuntime::RegisterClasses() {
                 }
             }
 
+            const bool modern_gv =
+                j.HasResolvedField("com/firemint/realracing/GlyphVector", "pixelTopOffset", "F") ||
+                j.HasResolvedField("com/firemint/realracing/GlyphVector", "pixelBoundsW", "F");
+            gv->legacy_metrics = !modern_gv;
+
             float bw = std::ceil(gv->max_line_w);
             float bh = std::ceil(gv->total_h);
             float pbw = any_ink ? static_cast<float>(std::max(1, ink_r - ink_l)) : bw;
@@ -1245,10 +1347,23 @@ void FiremintRuntime::RegisterClasses() {
             gv->tight_bounds = any_ink ? RECT{ink_l, ink_t, ink_r, ink_b}
                                        : RECT{0, 0, static_cast<LONG>(bw), static_cast<LONG>(bh)};
 
-            j.SetInstanceField(self, "offsetX", JniVal::Float(0.0f));
-            j.SetInstanceField(self, "offsetY", JniVal::Float(last_bottom));
-            j.SetInstanceField(self, "boundsW", JniVal::Float(bw));
-            j.SetInstanceField(self, "boundsH", JniVal::Float(bh));
+            if (modern_gv) {
+                j.SetInstanceField(self, "offsetX", JniVal::Float(0.0f));
+                j.SetInstanceField(self, "offsetY", JniVal::Float(last_bottom));
+                j.SetInstanceField(self, "boundsW", JniVal::Float(bw));
+                j.SetInstanceField(self, "boundsH", JniVal::Float(bh));
+            } else {
+                // Exact legacy GlyphVector.java:217-229 (RR3 v7.6.0):
+                // offsetY = lineBaseline(0) - m_bounds.top, boundsH = m_bounds.height().
+                float b_top = std::min(0.0f, any_ink ? static_cast<float>(ink_t) : 0.0f) - 1.0f;
+                float b_bot = bh + 1.0f;
+                gv->legacy_bounds_top = b_top;
+                gv->total_h = std::max(1.0f, b_bot - b_top);
+                j.SetInstanceField(self, "offsetX", JniVal::Float(0.0f));
+                j.SetInstanceField(self, "offsetY", JniVal::Float(gv->font->ascent - b_top));
+                j.SetInstanceField(self, "boundsW", JniVal::Float(bw));
+                j.SetInstanceField(self, "boundsH", JniVal::Float(gv->total_h));
+            }
             j.SetInstanceField(self, "pixelBoundsW", JniVal::Float(pbw));
             j.SetInstanceField(self, "pixelBoundsH", JniVal::Float(pbh));
             j.SetInstanceField(self, "pixelTopOffset", JniVal::Float(gv->pixel_top_offset));
@@ -1270,6 +1385,11 @@ void FiremintRuntime::RegisterClasses() {
             std::vector<uint8_t> rgba(static_cast<size_t>(tw) * th * 4, 0);
             std::vector<ResolvedGlyph> glyphs;
 
+            // RasterizeRun returns bounds already offset by the layout origin, so the
+            // destination row is rb.top directly (adding the baseline again shifted text
+            // down in the texture after upstream's v7.6.0 baseline fix).
+            // CoreText/DirectWrite shim returns baseline-relative bounds, so add the
+            // line origin. (Windows DirectWrite already includes it.)
             auto blit_alpha = [&](const RECT& rb, const std::vector<uint8_t>& alpha, float baseline_y) {
                 BlitGlyphAlpha(rb, alpha, tw, th, static_cast<int>(std::lround(baseline_y)), false, 4,
                                rgba.data());
@@ -1288,19 +1408,25 @@ void FiremintRuntime::RegisterClasses() {
                     }
                 }
             } else {
-                // Paragraph: shift Y by -pixelTopOffset matching GlyphVector.java:340
+                // Paragraph: modern shifts Y by -pixelTopOffset; legacy shifts by -m_bounds.top.
                 float line_h = std::max(1.0f, gv->font->height);
+                float y_shift = gv->legacy_metrics ? gv->legacy_bounds_top : gv->pixel_top_offset;
                 for (size_t li = 0; li < gv->lines.size(); ++li) {
                     if (gv->lines[li].empty()) continue;
                     float lw = gv->font->MeasureLine(gv->lines[li], glyphs);
                     float ox = 0.0f;
                     if (gv->align == 2) ox = std::max(0.0f, (bw - lw) * 0.5f);
                     else if (gv->align == 1) ox = std::max(0.0f, bw - lw);
-                    float oy = static_cast<float>(li) * line_h + gv->font->ascent - gv->pixel_top_offset;
+                    float oy = static_cast<float>(li) * line_h + gv->font->ascent - y_shift;
                     RECT rb{};
                     std::vector<uint8_t> alpha;
                     if (gv->font->RasterizeRun(glyphs, ox, oy, rb, alpha)) {
-                        blit_alpha(rb, alpha, oy);
+                        // CoreText's run bounds are baseline-relative (unlike Windows
+                        // DirectWrite), so place line li's ink top at the paragraph top
+                        // instead of adding the baseline a second time.
+                        const float dst_top = static_cast<float>(li) * line_h +
+                                              static_cast<float>(gv->tight_bounds.top);
+                        blit_alpha(rb, alpha, dst_top - static_cast<float>(rb.top));
                     }
                 }
             }
@@ -1325,7 +1451,7 @@ void FiremintRuntime::RegisterClasses() {
             return JniVal::Bool(true);
         };
 
-        // Exact GlyphVector.java:367-387 contract: respects scale parameter f = a[3].AsFloat()!
+        // Matches GlyphVector.java:367-387: applies the scale parameter f = a[3].AsFloat().
         d.methods["renderToTexture"] = [](FakeJvm& j, uint64_t self, const auto& a) {
             auto obj = j.GetJniObject(self);
             if (!obj || !obj->native_state.has_value() || a.size() < 4) return JniVal::Bool(false);
@@ -1387,7 +1513,7 @@ void FiremintRuntime::RegisterClasses() {
         jvm_.RegisterJniClass(std::move(d));
     }
 
-    // ---- CarLiveryBaker (rg_etc1 compression returning DirectByteBuffer) ----
+    // CarLiveryBaker (rg_etc1 compression returning DirectByteBuffer)
     {
         JniClassDef d;
         d.name = "com/firemint/realracing/CarLiveryBaker";
@@ -1396,8 +1522,7 @@ void FiremintRuntime::RegisterClasses() {
             auto buf_obj = j.GetJniObject(a[0].AsObj());
             int w = a[1].AsInt(), h = a[2].AsInt(), pixel_sz = a[3].AsInt(), stride = a[4].AsInt();
             if (!buf_obj || w <= 0 || h <= 0) return JniVal::Obj(0);
-            const auto* src = static_cast<const uint8_t*>(
-                buf_obj->external_direct_ptr ? buf_obj->external_direct_ptr : buf_obj->bytes.data());
+            const auto* src = static_cast<const uint8_t*>(buf_obj->DirectDataPtr());
             if (!src) return JniVal::Obj(0);
             if (stride <= 0) stride = w * std::max(3, pixel_sz);
 
@@ -1433,11 +1558,13 @@ void FiremintRuntime::RegisterClasses() {
         jvm_.RegisterJniClass(std::move(d));
     }
 
-    // ---- ControllerManager / AudioStreamManager / Input / MoviePlayer / TextField ----
+    // ControllerManager, AudioStreamManager, Input, MoviePlayer, TextField
     {
         JniClassDef d;
         d.name = "com/firemint/realracing/ControllerManager";
-        d.static_methods["isControllerConnected"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(true); };
+        d.static_methods["isControllerConnected"] = [this](FakeJvm&, uint64_t, const auto&) {
+            return JniVal::Bool(is_controller_connected_ ? is_controller_connected_() : false);
+        };
         jvm_.RegisterJniClass(std::move(d));
     }
     {
@@ -1445,6 +1572,8 @@ void FiremintRuntime::RegisterClasses() {
         d.name = "com/firemint/realracing/AudioStreamManager";
         d.static_methods["staticIsUserMusicPlaying"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(false); };
         d.static_methods["staticRequestMusicFocus"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
+        d.static_methods["staticOnPause"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
+        d.static_methods["staticOnResume"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
         d.methods["isUserMusicPlaying"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(false); };
         d.methods["requestAudioFocus"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Bool(true); };
         d.methods["abandonAudioFocus"] = [](FakeJvm&, uint64_t, const auto&) { return JniVal::Void(); };
@@ -1474,7 +1603,11 @@ void FiremintRuntime::RegisterClasses() {
             if (fn && that) {
                 j.PinHandle(self);
                 PostGlCallback([this, fn, self, that]() {
-                    cpu_.CallGuest(fn, {jvm_.GetJniEnvGuestPtr(), self, static_cast<uint64_t>(that)});
+                    cpu_.CallGuestTyped(fn, {
+                        GuestCallArg::Ptr(jvm_.GetJniEnvGuestPtr()),
+                        GuestCallArg::Ptr(self),
+                        GuestCallArg::U64(static_cast<uint64_t>(that))
+                    });
                 });
             }
             return JniVal::Void();
@@ -1553,7 +1686,12 @@ void FiremintRuntime::FilterAndDispatchTextUpdate() {
             uint64_t fn = loader_.FindExport("Java_com_firemint_realracing_MainActivity_onKeyboardInputUpdate");
             if (fn && kb_ptr_) {
                 uint64_t jstr = jvm_.NewStringUtf(kb_text_);
-                cpu_.CallGuest(fn, {jvm_.GetJniEnvGuestPtr(), main_activity_handle_, jstr, static_cast<uint64_t>(kb_ptr_)});
+                cpu_.CallGuestTyped(fn, {
+                    GuestCallArg::Ptr(jvm_.GetJniEnvGuestPtr()),
+                    GuestCallArg::Ptr(main_activity_handle_),
+                    GuestCallArg::Ptr(jstr),
+                    GuestCallArg::U64(static_cast<uint64_t>(kb_ptr_))
+                });
             }
         }
         return;
@@ -1562,7 +1700,12 @@ void FiremintRuntime::FilterAndDispatchTextUpdate() {
         uint64_t fn = loader_.FindExport("Java_com_firemint_realracing_TextField_onTextInputChanged");
         if (fn) {
             uint64_t jstr = jvm_.NewStringUtf(tf_text_);
-            uint64_t ret = cpu_.CallGuest(fn, {jvm_.GetJniEnvGuestPtr(), tf_handle_, jstr, static_cast<uint64_t>(tf_ptr_)});
+            uint64_t ret = cpu_.CallGuestTyped(fn, {
+                GuestCallArg::Ptr(jvm_.GetJniEnvGuestPtr()),
+                GuestCallArg::Ptr(tf_handle_),
+                GuestCallArg::Ptr(jstr),
+                GuestCallArg::U64(static_cast<uint64_t>(tf_ptr_))
+            });
             if (ret) tf_text_ = jvm_.GetStringUtf(ret);
         }
     }
@@ -1578,7 +1721,12 @@ void FiremintRuntime::FinishTextInput(bool /*cancelled*/) {
         uint64_t fn = loader_.FindExport(sym);
         if (fn && kb_ptr_) {
             uint64_t jstr = jvm_.NewStringUtf(kb_text_);
-            cpu_.CallGuest(fn, {jvm_.GetJniEnvGuestPtr(), main_activity_handle_, jstr, static_cast<uint64_t>(kb_ptr_)});
+            cpu_.CallGuestTyped(fn, {
+                GuestCallArg::Ptr(jvm_.GetJniEnvGuestPtr()),
+                GuestCallArg::Ptr(main_activity_handle_),
+                GuestCallArg::Ptr(jstr),
+                GuestCallArg::U64(static_cast<uint64_t>(kb_ptr_))
+            });
         }
         return;
     }

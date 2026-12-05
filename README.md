@@ -17,6 +17,35 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
 
+## What's new in v1.4.1
+
+This release catches the macOS port up with **every upstream release since v1.1**, through
+**[PythonnXD's v1.4.0](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases)**. The
+runtime, launcher features and file layout now match the Windows port:
+
+* **Game version profiles** — keep RR3 7.6.0, Project Resurrection and older builds side by
+  side. Each profile gets its own extracted libraries, APK path, data folder and saves under
+  `versions/<name>/`; the launcher has **New… / Open / Delete** and a profile dropdown.
+* **Secondary key bindings** — every action can have two keys, plus a **Clear data…** button
+  that removes saves and extracted libraries without touching your APK or data pack.
+* **Mouse and gamepad controls** — mouse steering with sensitivity and wheel scrolling,
+  gamepad deadzone, sensitivity, rumble toggle and strength, all saved in the config.
+* **Discord Rich Presence** — shows the current mode and version in Discord. On macOS it uses
+  the Discord IPC socket in `$TMPDIR`, so the desktop app must be running.
+* **Graphics** — adjustable draw distance, text outlines, GPU-pack aware renderer defaults
+  (Adreno/Mali/Xclipse/PowerVR are detected automatically) and the motion blur from v1.2.
+* **Compatibility** — APK autodetection (including Project Resurrection builds), the 7.6.0
+  layout, the upstream updater/version checks, and a clearer setup/status panel.
+* **Credits** — the launcher's About section links to the original project, its releases and
+  the author's donation page. None of this would exist without PythonnXD's work.
+
+> [!NOTE]
+> Upstream v1.4.0 added **ARMv7 (armeabi-v7a)** game support. That path is present in the
+> shared code, but **macOS cannot run it**: Darwin reserves the low 4 GB address space that
+> 32-bit guest code must be identity-mapped into. The macOS build detects an ARMv7 APK and
+> stops with a clear message instead of crashing; use an **arm64-v8a** APK (RR3 7.6.0 or
+> Project Resurrection), or the Windows/Linux build for ARMv7.
+
 ## See it running
 
 [![Demo: an F1 race on Apple Silicon](docs/demo-poster.jpg)](https://www.youtube.com/watch?v=bxmezeI0ghA)
@@ -28,15 +57,16 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.2.0.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.4.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
-   * your **APK** (Project Resurrection's build — the launcher's **Get game files…** button has both
-     links, so you do not have to download anything by hand) — it extracts
-     `libRealRacing3.so`, `libc++_shared.so` and `libfmodex.so` into
-     `~/Library/Application Support/Real Racing 3/work_bins`,
+   * your **APK** — the **Get game files…** button has both download links, and the port
+     accepts stock 7.6.0 or Project Resurrection builds (`arm64-v8a` only). **Extract
+     libraries** unpacks `libRealRacing3.so`, `libc++_shared.so` and `libfmodex.so` into the
+     active version profile,
    * your **`com.ea.games.r3_row`** folder (the one containing `files/.depot`).
-4. Hit **LAUNCH**.
+4. Optionally press **New…** first to give this build its own profile (saves + libraries), then
+   pick your display, graphics and control settings and hit **LAUNCH**.
 
 Your APK and data folder are only read. Saves, extracted libraries and settings all live in
 `~/Library/Application Support/Real Racing 3`, so nothing writes inside the app bundle.
@@ -51,7 +81,7 @@ downloaded copy, that is expected — open it from Finder and allow it once.
 | Mac | Apple Silicon (M1 or newer), arm64 |
 | OS | macOS 13 Ventura or newer |
 | Disk | ~13 GB free while the data zip and its extracted folder both exist |
-| Input | Keyboard or any SDL-supported gamepad |
+| Input | Keyboard, mouse or any SDL-supported gamepad |
 | You supply | Project Resurrection APK + `com.ea.games.r3_row` data pack |
 
 Intel Macs are not supported; there is no x86-64 build of this port.
@@ -68,8 +98,9 @@ Intel Macs are not supported; there is no x86-64 build of this port.
 | Pause | `Esc` | `Start` |
 | Window mode | `F10` cycles, `F11` / `Alt+Enter` fullscreen | — |
 
-Xbox, DualShock 4, DualSense and Switch Pro pads are picked up automatically; sticks and
-buttons can be remapped in `joystick_config.txt`.
+Xbox, DualShock 4, DualSense and Switch Pro pads are picked up automatically. Every action
+can be rebound to two keys in the launcher's **Controls** section; gamepad deadzone,
+sensitivity and rumble, and mouse steering sensitivity, are there too.
 
 ## What's inside
 
@@ -89,10 +120,10 @@ system* around it instead:
   multi-line paragraph text all lay out and blit correctly.
 * **Audio** — OpenSL ES implemented on **CoreAudio** through SDL2 (24 kHz stereo).
 * **Network** — libcurl behind a WinHTTP-shaped API; the game runs offline by design.
-* **Launcher** — a small **AppKit** window for picking files, display/graphics options, and
-  importing or exporting saves (`character.2.dat`). Its **Get game files…** button opens the
-  APK and data-pack download pages in your browser, so you do not have to hunt for the links.
-  It also checks GitHub at startup and offers the new `.dmg` when a release is newer.
+* **Launcher** — one scrollable **AppKit** window for game profiles, files, display/graphics
+  options, dual key bindings, mouse/gamepad tuning, save import/export, Discord and credits.
+  Its **Get game files…** button opens the APK and data-pack download pages in your browser,
+  and it checks GitHub at startup and offers the new `.dmg` when a release is newer.
 
 Dynarmic and the shims all come from the original Windows port (see *Credits*); the Metal,
 CoreText, CoreAudio, AppKit and POSIX layers are what this repository adds. `port/README_MAC.md`

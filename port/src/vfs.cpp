@@ -22,21 +22,42 @@ std::string NormalizeSlashes(std::string_view s) {
 } // namespace
 
 void LayeredVfs::Initialize(const std::filesystem::path& readonly_files_dir,
-                            const std::filesystem::path& userdata_dir) {
-    readonly_files_dir_ = std::filesystem::weakly_canonical(readonly_files_dir);
-    userdata_dir_ = std::filesystem::weakly_canonical(userdata_dir);
-    std::filesystem::create_directories(userdata_dir_);
-    std::filesystem::create_directories(userdata_dir_ / "cache");
+                            const std::filesystem::path& userdata_dir,
+                            bool is_arm32) {
+    std::error_code ec;
+    readonly_files_dir_ = readonly_files_dir.empty()
+                              ? std::filesystem::path()
+                              : std::filesystem::weakly_canonical(readonly_files_dir, ec);
+    userdata_dir_ = std::filesystem::weakly_canonical(userdata_dir, ec);
+    if (userdata_dir_.empty()) userdata_dir_ = userdata_dir;
+    std::filesystem::create_directories(userdata_dir_, ec);
+    std::filesystem::create_directories(userdata_dir_ / "cache", ec);
+    std::filesystem::create_directories(userdata_dir_ / ".depot", ec);
     proc_dir_ = userdata_dir_ / "_proc";
-    std::filesystem::create_directories(proc_dir_);
+    std::filesystem::create_directories(proc_dir_, ec);
 
     // Write synthetic /proc/cpuinfo and /proc/meminfo for engine hardware probing.
+    // On 32-bit ARMv7 builds, NDK cpufeatures (used by FMODEx) parses /proc/cpuinfo
+    // for "CPU architecture: 7" and "vfpv3"/"neon" before registering OpenSL ES output.
     {
         std::ofstream f(proc_dir_ / "cpuinfo", std::ios::binary);
-        f << "Processor\t: AArch64 Processor rev 0 (aarch64)\n"
-          << "processor\t: 0\n"
-          << "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32\n"
-          << "Hardware\t: Qualcomm Technologies, Inc SM8550\n";
+        if (is_arm32) {
+            f << "Processor\t: ARMv7 Processor rev 0 (v7l)\n"
+              << "processor\t: 0\n"
+              << "BogoMIPS\t: 38.40\n"
+              << "Features\t: half thumb fastmult vfp edsp neon vfpv3 tls vfpv4 idiva idivt\n"
+              << "CPU implementer\t: 0x41\n"
+              << "CPU architecture: 7\n"
+              << "CPU variant\t: 0x0\n"
+              << "CPU part\t: 0xd05\n"
+              << "CPU revision\t: 0\n"
+              << "Hardware\t: Qualcomm Technologies, Inc SM8550\n";
+        } else {
+            f << "Processor\t: AArch64 Processor rev 0 (aarch64)\n"
+              << "processor\t: 0\n"
+              << "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32\n"
+              << "Hardware\t: Qualcomm Technologies, Inc SM8550\n";
+        }
     }
     {
         std::ofstream f(proc_dir_ / "meminfo", std::ios::binary);
@@ -46,19 +67,20 @@ void LayeredVfs::Initialize(const std::filesystem::path& readonly_files_dir,
     }
 
     // One-time seed of writable doc/ saves from read-only com.ea.games.r3_row/files/doc/.
-    auto src_doc = readonly_files_dir_ / "doc";
     auto dst_doc = userdata_dir_ / "doc";
-    if (std::filesystem::exists(src_doc) && !std::filesystem::exists(dst_doc)) {
-        std::error_code ec;
-        std::filesystem::copy(src_doc, dst_doc,
-                              std::filesystem::copy_options::recursive |
-                              std::filesystem::copy_options::skip_existing,
-                              ec);
-        if (ec) {
-            std::fprintf(stderr, "[VFS] Warning seeding doc/: %s\n", ec.message().c_str());
+    if (!readonly_files_dir_.empty()) {
+        auto src_doc = readonly_files_dir_ / "doc";
+        if (std::filesystem::exists(src_doc, ec) && !std::filesystem::exists(dst_doc, ec)) {
+            std::filesystem::copy(src_doc, dst_doc,
+                                  std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::skip_existing,
+                                  ec);
+            if (ec) {
+                std::fprintf(stderr, "[VFS] Warning seeding doc/: %s\n", ec.message().c_str());
+            }
         }
     }
-    std::filesystem::create_directories(dst_doc);
+    std::filesystem::create_directories(dst_doc, ec);
 }
 
 bool LayeredVfs::StripToRelative(std::string_view android_path, std::string& out_rel) const {
@@ -115,8 +137,10 @@ std::filesystem::path LayeredVfs::ResolveRead(std::string_view android_path) con
         if (!apk_path_.empty() && std::filesystem::exists(apk_path_, ec)) {
             return apk_path_;
         }
-        std::filesystem::path apk = readonly_files_dir_.parent_path().parent_path() / "RR3 14.0.1.apk";
-        if (std::filesystem::exists(apk, ec)) return apk;
+        if (!readonly_files_dir_.empty()) {
+            std::filesystem::path apk = readonly_files_dir_.parent_path().parent_path() / "RR3 14.0.1.apk";
+            if (std::filesystem::exists(apk, ec)) return apk;
+        }
     }
 
     std::string rel;
@@ -126,9 +150,11 @@ std::filesystem::path LayeredVfs::ResolveRead(std::string_view android_path) con
         if (std::filesystem::exists(overlay, ec)) {
             return overlay;
         }
-        auto ro = readonly_files_dir_ / std::filesystem::path(rel);
-        if (std::filesystem::exists(ro, ec)) {
-            return ro;
+        if (!readonly_files_dir_.empty()) {
+            auto ro = readonly_files_dir_ / std::filesystem::path(rel);
+            if (std::filesystem::exists(ro, ec)) {
+                return ro;
+            }
         }
         // Cross-tier GUI asset fallback: if a user's .depot only ships one gui_assets/<W>x<H>/ pack
         // (e.g. Project Resurrection's 2048x1536 pack or a 960x640 backup), fall back to the
@@ -156,8 +182,10 @@ std::filesystem::path LayeredVfs::ResolveRead(std::string_view android_path) con
                             std::string alt_rel = std::string(gpref) + cand + "/" + rest;
                             auto alt_ov = userdata_dir_ / std::filesystem::path(alt_rel);
                             if (std::filesystem::exists(alt_ov, ec)) return alt_ov;
-                            auto alt_ro = readonly_files_dir_ / std::filesystem::path(alt_rel);
-                            if (std::filesystem::exists(alt_ro, ec)) return alt_ro;
+                            if (!readonly_files_dir_.empty()) {
+                                auto alt_ro = readonly_files_dir_ / std::filesystem::path(alt_rel);
+                                if (std::filesystem::exists(alt_ro, ec)) return alt_ro;
+                            }
                         }
                     }
                 }
@@ -176,11 +204,13 @@ std::vector<std::filesystem::path> LayeredVfs::ResolveReadDirs(std::string_view 
     std::string rel;
     if (StripToRelative(p, rel)) {
         auto overlay = userdata_dir_ / std::filesystem::path(rel);
-        auto ro = readonly_files_dir_ / std::filesystem::path(rel);
         std::error_code ec;
         if (std::filesystem::is_directory(overlay, ec)) dirs.push_back(overlay);
-        ec.clear();
-        if (std::filesystem::is_directory(ro, ec) && ro != overlay) dirs.push_back(ro);
+        if (!readonly_files_dir_.empty()) {
+            auto ro = readonly_files_dir_ / std::filesystem::path(rel);
+            ec.clear();
+            if (std::filesystem::is_directory(ro, ec) && ro != overlay) dirs.push_back(ro);
+        }
         return dirs;
     }
     std::filesystem::path direct(android_path);
@@ -227,7 +257,7 @@ std::filesystem::path LayeredVfs::ResolveWrite(std::string_view android_path) co
         }
         return direct;
     }
-    if (is_within(direct, readonly_files_dir_)) {
+    if (!readonly_files_dir_.empty() && is_within(direct, readonly_files_dir_)) {
         std::error_code ec;
         auto rel_from_ro = std::filesystem::relative(std::filesystem::weakly_canonical(direct, ec),
                                                      readonly_files_dir_, ec);

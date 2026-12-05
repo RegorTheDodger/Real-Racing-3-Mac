@@ -152,6 +152,51 @@ static std::filesystem::path ExecutableDir() {
 @property(nonatomic, assign) BOOL playPressed;
 @end
 
+// Primary/secondary keyboard bindings exposed in the Controls section.
+struct KeyBindingRow {
+    const char* label;
+    std::string PcConfig::*primary;
+    std::string PcConfig::*secondary;
+};
+
+static const KeyBindingRow kKeyBindingRows[] = {
+    {"Throttle", &PcConfig::key_throttle, &PcConfig::key_throttle_2},
+    {"Brake", &PcConfig::key_brake, &PcConfig::key_brake_2},
+    {"Steer left", &PcConfig::key_left, &PcConfig::key_left_2},
+    {"Steer right", &PcConfig::key_right, &PcConfig::key_right_2},
+    {"Camera", &PcConfig::key_camera, &PcConfig::key_camera_2},
+    {"Look back", &PcConfig::key_rear_view, &PcConfig::key_rear_view_2},
+    {"Pause", &PcConfig::key_pause, &PcConfig::key_pause_2},
+};
+
+static NSArray<NSString*>* KeyChoices() {
+    static NSArray<NSString*>* choices = @[
+        @"W", @"A", @"S", @"D", @"Q", @"E", @"C", @"V", @"P", @"R", @"T", @"F", @"G",
+        @"Space", @"Up", @"Down", @"Left", @"Right", @"Return", @"Tab", @"Escape", @"None"
+    ];
+    return choices;
+}
+
+static NSString* KeyDisplay(const std::string& key) {
+    return key.empty() ? @"None" : ([NSString stringWithUTF8String:key.c_str()] ?: @"None");
+}
+
+static void SelectKey(NSPopUpButton* popup, const std::string& key) {
+    NSString* want = KeyDisplay(key);
+    NSInteger idx = [popup indexOfItemWithTitle:want];
+    if (idx < 0) {
+        [popup addItemWithTitle:want];
+        idx = popup.numberOfItems - 1;
+    }
+    [popup selectItemAtIndex:idx];
+}
+
+static std::string PopupKey(NSPopUpButton* popup) {
+    NSString* title = popup.titleOfSelectedItem;
+    if (!title || [title isEqualToString:@"None"]) return {};
+    return std::string([title UTF8String] ?: "");
+}
+
 @implementation Rr3MacLauncher {
     NSWindow* _window;
     NSTextField* _status;
@@ -162,6 +207,18 @@ static std::filesystem::path ExecutableDir() {
     NSPopUpButton* _motionBlurPopup;
     NSButton* _vsyncCheck;
     NSButton* _verboseCheck;
+    NSPopUpButton* _versionPopup;
+    NSMutableArray<NSString*>* _versionIds;
+    NSMutableArray<NSPopUpButton*>* _keyPriPopups;
+    NSMutableArray<NSPopUpButton*>* _keySecPopups;
+    NSButton* _rumbleCheck;
+    NSSlider* _rumbleSlider;
+    NSSlider* _deadzoneSlider;
+    NSSlider* _padSensSlider;
+    NSButton* _mouseSteerCheck;
+    NSSlider* _mouseSensSlider;
+    NSButton* _wheelScrollCheck;
+    NSButton* _autoUpdateCheck;
     NSMutableArray<NSView*>* _layoutRoots;
     BOOL _launcherDone;
     PcConfig _cfg;
@@ -280,6 +337,175 @@ static std::filesystem::path ExecutableDir() {
     }
 }
 
+- (NSSlider*)sliderAt:(CGFloat)x y:(CGFloat)y width:(CGFloat)w
+                   min:(double)minValue max:(double)maxValue value:(double)value {
+    NSSlider* slider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, w, 20)];
+    slider.minValue = minValue;
+    slider.maxValue = maxValue;
+    slider.doubleValue = value;
+    slider.continuous = YES;
+    slider.controlSize = NSControlSizeSmall;
+    return slider;
+}
+
+- (std::filesystem::path)versionBaseDir {
+    return _opts.config_path.parent_path();
+}
+
+- (void)syncPathFields {
+    _dataField.stringValue = ToNSString(std::filesystem::path(_cfg.readonly_files_dir));
+    _apkField.stringValue = ToNSString(std::filesystem::path(_cfg.apk_path));
+}
+
+// Rebuild the version dropdown from versions/* plus the legacy root, keeping
+// the active profile selected.
+- (void)reloadVersionProfiles {
+    [_versionPopup removeAllItems];
+    _versionIds = [NSMutableArray array];
+    [_versionPopup addItemWithTitle:@"Default (legacy)"];
+    [_versionIds addObject:@""];
+
+    const auto base = [self versionBaseDir];
+    for (const VersionProfileInfo& profile : ListVersionProfiles(base)) {
+        if (profile.id.empty()) continue; // legacy is added above, first
+        NSString* label = [NSString stringWithUTF8String:profile.display_name.c_str()];
+        [_versionPopup addItemWithTitle:(label ?: @"Version")];
+        [_versionIds addObject:[NSString stringWithUTF8String:profile.id.c_str()]];
+        _versionPopup.lastItem.toolTip = ToNSString(profile.root_dir);
+    }
+    _versionPopup.lastItem.toolTip = ToNSString(base);
+
+    NSInteger selected = 0;
+    for (NSUInteger i = 1; i < _versionIds.count; ++i) {
+        if (std::string([_versionIds[i] UTF8String]) == _cfg.active_version) {
+            selected = static_cast<NSInteger>(i);
+            break;
+        }
+    }
+    [_versionPopup selectItemAtIndex:selected];
+}
+
+- (void)applyVersionAtIndex:(NSInteger)index {
+    if (index < 0 || static_cast<NSUInteger>(index) >= _versionIds.count) return;
+    const std::string id([_versionIds[static_cast<NSUInteger>(index)] UTF8String] ?: "");
+    LoadVersionProfileMeta([self versionBaseDir], id, _cfg);
+    [self syncPathFields];
+    [self refreshStatus];
+}
+
+- (void)versionChanged:(id)sender {
+    [self applyVersionAtIndex:_versionPopup.indexOfSelectedItem];
+}
+
+- (void)newVersion:(id)sender {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"New game version";
+    alert.informativeText =
+        @"Creates versions/<name>/ with its own userdata, extracted libraries, APK and data "
+        @"folder, so you can keep Project Resurrection and stock builds side by side.";
+    [alert addButtonWithTitle:@"Create"];
+    [alert addButtonWithTitle:@"Cancel"];
+    NSTextField* input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
+    input.placeholderString = @"e.g. Project Resurrection, RR3 7.6.0";
+    alert.accessoryView = input;
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+
+    std::string id;
+    std::string status;
+    if (!CreateVersionProfile([self versionBaseDir], [input.stringValue UTF8String] ?: "", _cfg, id, status)) {
+        [self alert:[NSString stringWithUTF8String:status.c_str()] title:@"New version"];
+        return;
+    }
+    LoadVersionProfileMeta([self versionBaseDir], id, _cfg);
+    [self reloadVersionProfiles];
+    [self syncPathFields];
+    [self refreshStatus];
+}
+
+- (void)openVersion:(id)sender {
+    const auto base = [self versionBaseDir];
+    std::filesystem::path dir = base;
+    if (!_cfg.active_version.empty()) dir = base / "versions" / _cfg.active_version;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:ToNSString(dir)]];
+}
+
+- (void)deleteVersion:(id)sender {
+    const std::string id = _cfg.active_version;
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = id.empty() ? @"Delete the default profile?"
+                                   : [NSString stringWithFormat:@"Delete “%s”?", id.c_str()];
+    alert.informativeText =
+        @"This removes that profile's saved games and extracted libraries. Your APK and "
+        @"com.ea.games.r3_row data folder are not touched.";
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+
+    std::string status;
+    if (!DeleteVersionProfile([self versionBaseDir], id, _cfg.readonly_files_dir, status)) {
+        [self alert:[NSString stringWithUTF8String:status.c_str()] title:@"Delete version"];
+        return;
+    }
+    LoadVersionProfileMeta([self versionBaseDir], "", _cfg);
+    [self reloadVersionProfiles];
+    [self syncPathFields];
+    [self refreshStatus];
+    [self alert:[NSString stringWithUTF8String:status.c_str()] title:@"Version deleted"];
+}
+
+- (void)clearData:(id)sender {
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = @"Delete saves and extracted libraries?";
+    alert.informativeText =
+        @"Removes userdata (including saved games) and work_bins for the active version. "
+        @"Your APK and data folder stay untouched. Export a save first if you want a backup.";
+    [alert addButtonWithTitle:@"Delete"];
+    [alert addButtonWithTitle:@"Cancel"];
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+
+    std::string status;
+    const bool ok = ClearPortRuntimeFolders(std::filesystem::path(_cfg.userdata_dir),
+                                            std::filesystem::path(_cfg.work_bins_dir),
+                                            std::filesystem::path(_cfg.readonly_files_dir), status);
+    [self alert:[NSString stringWithUTF8String:status.c_str()]
+          title:ok ? @"Data cleared" : @"Clear data"];
+    [self refreshStatus];
+}
+
+- (void)openOriginalPort:(id)sender {
+    [[NSWorkspace sharedWorkspace]
+        openURL:[NSURL URLWithString:[NSString stringWithUTF8String:kOriginalAuthorUrl]]];
+}
+
+- (void)openForkReleases:(id)sender {
+    NSString* url = [NSString stringWithFormat:@"https://github.com/%s/releases", kGithubRepoSlug];
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:url]];
+}
+
+- (void)openDonation:(id)sender {
+    [[NSWorkspace sharedWorkspace]
+        openURL:[NSURL URLWithString:[NSString stringWithUTF8String:kDonationUrl]]];
+}
+
+- (void)checkUpdatesNow:(id)sender {
+    ReleaseInfo info = CheckForUpdates(kPortVersion, kGithubRepoSlug);
+    if (!info.ok) {
+        [self alert:[NSString stringWithFormat:@"Update check failed: %s", info.error.c_str()]
+              title:@"Updates"];
+        return;
+    }
+    if (!info.update_available) {
+        [self alert:[NSString stringWithFormat:@"You are on the latest version (v%s).", kPortVersion]
+              title:@"Updates"];
+        return;
+    }
+    [self presentUpdate:info];
+}
+
 - (void)buildWindow {
     // Measure the text blocks first so the window is exactly tall enough.
     NSString* title = @"Real Racing 3 (Apple Silicon)";
@@ -295,9 +521,12 @@ static std::filesystem::path ExecutableDir() {
     const CGFloat statusH = std::ceil(statusFont.pointSize * 1.35) * 3.0;
 
     // Rows plus whatever NSBox spends on its title/insets (measured, not guessed).
-    // 142pt of content = two rows + buttons + the download-links row; 51pt = controls + hint.
-    const CGFloat dataBoxH = 142 + BoxChromeHeight();
+    const CGFloat dataBoxH = 168 + BoxChromeHeight();
     const CGFloat displayBoxH = 76 + BoxChromeHeight();
+    const CGFloat controlsBoxH = 196 + BoxChromeHeight();
+    const CGFloat extrasBoxH = 118 + BoxChromeHeight();
+    const CGFloat aboutBoxH = 96 + BoxChromeHeight();
+    const CGFloat footerH = 52.0;
 
     CGFloat y = 18;
     const CGFloat titleY = y;
@@ -309,11 +538,20 @@ static std::filesystem::path ExecutableDir() {
     const CGFloat dataY = y;
     y += dataBoxH + kSectionGap;
     const CGFloat displayY = y;
-    y += displayBoxH + 18;
-    const CGFloat actionsY = y;
-    y += 34 + 18;
+    y += displayBoxH + kSectionGap;
+    const CGFloat controlsY = y;
+    y += controlsBoxH + kSectionGap;
+    const CGFloat extrasY = y;
+    y += extrasBoxH + kSectionGap;
+    const CGFloat aboutY = y;
+    y += aboutBoxH + 18;
+    const CGFloat contentH = y;
 
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kWindowWidth, y)
+    const CGFloat visibleH = [NSScreen mainScreen].visibleFrame.size.height;
+    const CGFloat maxWindowH = std::max<CGFloat>(560.0, visibleH - 40.0);
+    const CGFloat windowH = std::min<CGFloat>(contentH + footerH, maxWindowH);
+
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kWindowWidth, windowH)
                                           styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                      NSWindowStyleMaskMiniaturizable)
                                             backing:NSBackingStoreBuffered
@@ -323,10 +561,26 @@ static std::filesystem::path ExecutableDir() {
     _window.releasedWhenClosed = NO;
     [_window center];
 
-    Rr3TopDownView* content = [[Rr3TopDownView alloc] initWithFrame:NSMakeRect(0, 0, kWindowWidth, y)];
+    NSView* rootView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWindowWidth, windowH)];
+    _window.contentView = rootView;
+
+    Rr3TopDownView* content = [[Rr3TopDownView alloc] initWithFrame:NSMakeRect(0, 0, kWindowWidth, contentH)];
     content.paintsBackground = YES;
-    _window.contentView = content;
     _layoutRoots = [NSMutableArray arrayWithObject:content];
+
+    NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:
+        NSMakeRect(0, footerH, kWindowWidth, windowH - footerH)];
+    scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
+    scroll.drawsBackground = NO;
+    scroll.borderType = NSNoBorder;
+    scroll.documentView = content;
+    [rootView addSubview:scroll];
+
+    Rr3TopDownView* footer = [[Rr3TopDownView alloc] initWithFrame:NSMakeRect(0, 0, kWindowWidth, footerH)];
+    footer.paintsBackground = YES;
+    [rootView addSubview:footer];
+    [_layoutRoots addObject:footer];
 
     [self addText:title font:titleFont color:[NSColor labelColor] toView:content
                 x:kMargin y:titleY width:kContentWidth lines:1];
@@ -349,12 +603,37 @@ static std::filesystem::path ExecutableDir() {
     NSView* dataInner = [self innerViewOf:dataBox];
     [_layoutRoots addObject:dataInner];
 
-    const CGFloat labelW = 120.0;
+    const CGFloat labelW = 112.0;
     const CGFloat fieldX = 12 + labelW + 8;
     const CGFloat browseW = 96.0;
     const CGFloat fieldW = kContentWidth - 8 - fieldX - 8 - browseW - 12;
     CGFloat rowY = 4;
 
+    // Game version profile (separate saves + libraries per RR3 build).
+    [self addText:@"Game version" font:LabelFont() color:[NSColor labelColor] toView:dataInner
+                x:12 y:rowY + 4 width:labelW lines:1];
+    _versionPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(fieldX, rowY, 220, kRowHeight) pullsDown:NO];
+    _versionPopup.controlSize = NSControlSizeSmall;
+    _versionPopup.target = self;
+    _versionPopup.action = @selector(versionChanged:);
+    [dataInner addSubview:_versionPopup];
+
+    struct { NSString* title; SEL action; CGFloat width; } version_buttons[] = {
+        {@"New…", @selector(newVersion:), 64.0},
+        {@"Open", @selector(openVersion:), 64.0},
+        {@"Delete", @selector(deleteVersion:), 72.0},
+    };
+    CGFloat versionButtonX = fieldX + 220 + 8;
+    for (const auto& b : version_buttons) {
+        NSButton* button = [NSButton buttonWithTitle:b.title target:self action:b.action];
+        button.frame = NSMakeRect(versionButtonX, rowY, b.width, kRowHeight);
+        button.bezelStyle = NSBezelStyleRounded;
+        button.controlSize = NSControlSizeSmall;
+        [dataInner addSubview:button];
+        versionButtonX += b.width + 6;
+    }
+
+    rowY += kRowHeight + 8;
     [self addText:@"Data folder" font:LabelFont() color:[NSColor labelColor] toView:dataInner
                 x:12 y:rowY + 4 width:labelW lines:1];
     _dataField = [self pathField:_cfg.readonly_files_dir
@@ -380,10 +659,11 @@ static std::filesystem::path ExecutableDir() {
 
     rowY += kRowHeight + 10;
     struct { NSString* title; SEL action; CGFloat width; } buttons[] = {
-        {@"Extract libraries", @selector(extractLibs:), 150.0},
-        {@"Import save…", @selector(importSave:), 118.0},
-        {@"Export save…", @selector(exportSave:), 118.0},
-        {@"Open saves folder", @selector(openSaves:), 160.0},
+        {@"Extract libraries", @selector(extractLibs:), 130.0},
+        {@"Import save…", @selector(importSave:), 104.0},
+        {@"Export save…", @selector(exportSave:), 104.0},
+        {@"Open saves folder", @selector(openSaves:), 140.0},
+        {@"Clear data…", @selector(clearData:), 110.0},
     };
     CGFloat buttonX = 12;
     for (const auto& b : buttons) {
@@ -458,43 +738,176 @@ static std::filesystem::path ExecutableDir() {
            toView:displayInner
                 x:232 y:41 width:kContentWidth - 232 - 12 lines:1];
 
-    // ---- Actions ----
+    // ---- Controls: primary + secondary key per action ----
+    NSBox* controlsBox = [self addSection:@"Controls" toView:content
+                                        x:kMargin y:controlsY width:kContentWidth height:controlsBoxH];
+    NSView* controlsInner = [self innerViewOf:controlsBox];
+    [_layoutRoots addObject:controlsInner];
+    _keyPriPopups = [NSMutableArray array];
+    _keySecPopups = [NSMutableArray array];
+
+    [self addText:@"Action" font:[NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold]
+            color:[NSColor secondaryLabelColor] toView:controlsInner x:12 y:6 width:104 lines:1];
+    [self addText:@"Primary" font:[NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold]
+            color:[NSColor secondaryLabelColor] toView:controlsInner x:124 y:6 width:150 lines:1];
+    [self addText:@"Secondary" font:[NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold]
+            color:[NSColor secondaryLabelColor] toView:controlsInner x:292 y:6 width:150 lines:1];
+    [self addText:@"Press Delete/Backspace while binding in-game to clear a key."
+             font:[NSFont systemFontOfSize:11.0]
+            color:[NSColor secondaryLabelColor]
+           toView:controlsInner x:470 y:6 width:kContentWidth - 470 - 12 lines:1];
+
+    CGFloat keyRowY = 24;
+    for (const KeyBindingRow& row : kKeyBindingRows) {
+        [self addText:[NSString stringWithUTF8String:row.label] font:LabelFont()
+                color:[NSColor labelColor] toView:controlsInner
+                    x:12 y:keyRowY + 3 width:104 lines:1];
+        NSPopUpButton* pri = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(124, keyRowY, 150, 22) pullsDown:NO];
+        [pri addItemsWithTitles:KeyChoices()];
+        SelectKey(pri, _cfg.*(row.primary));
+        pri.controlSize = NSControlSizeSmall;
+        [controlsInner addSubview:pri];
+        [_keyPriPopups addObject:pri];
+
+        NSPopUpButton* sec = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(292, keyRowY, 150, 22) pullsDown:NO];
+        [sec addItemsWithTitles:KeyChoices()];
+        SelectKey(sec, _cfg.*(row.secondary));
+        sec.controlSize = NSControlSizeSmall;
+        [controlsInner addSubview:sec];
+        [_keySecPopups addObject:sec];
+
+        keyRowY += 24;
+    }
+
+    // ---- Gamepad & mouse ----
+    NSBox* extrasBox = [self addSection:@"Gamepad & mouse" toView:content
+                                      x:kMargin y:extrasY width:kContentWidth height:extrasBoxH];
+    NSView* extrasInner = [self innerViewOf:extrasBox];
+    [_layoutRoots addObject:extrasInner];
+
+    _rumbleCheck = [NSButton checkboxWithTitle:@"Gamepad rumble" target:nil action:nil];
+    _rumbleCheck.frame = NSMakeRect(12, 6, 160, kRowHeight);
+    _rumbleCheck.state = _cfg.gamepad_rumble ? NSControlStateValueOn : NSControlStateValueOff;
+    _rumbleCheck.controlSize = NSControlSizeSmall;
+    [extrasInner addSubview:_rumbleCheck];
+
+    [self addText:@"Strength" font:LabelFont() color:[NSColor labelColor] toView:extrasInner
+                x:180 y:9 width:56 lines:1];
+    _rumbleSlider = [self sliderAt:240 y:6 width:140 min:0.0 max:1.0 value:_cfg.gamepad_rumble_strength];
+    [extrasInner addSubview:_rumbleSlider];
+
+    [self addText:@"Dead zone" font:LabelFont() color:[NSColor labelColor] toView:extrasInner
+                x:400 y:9 width:64 lines:1];
+    _deadzoneSlider = [self sliderAt:468 y:6 width:140 min:0.0 max:0.40 value:_cfg.gamepad_deadzone];
+    [extrasInner addSubview:_deadzoneSlider];
+
+    [self addText:@"Pad sensitivity" font:LabelFont() color:[NSColor labelColor] toView:extrasInner
+                x:12 y:37 width:100 lines:1];
+    _padSensSlider = [self sliderAt:118 y:34 width:150 min:0.5 max:2.5 value:_cfg.gamepad_sensitivity];
+    [extrasInner addSubview:_padSensSlider];
+
+    [self addText:@"Mouse sensitivity" font:LabelFont() color:[NSColor labelColor] toView:extrasInner
+                x:286 y:37 width:112 lines:1];
+    _mouseSensSlider = [self sliderAt:402 y:34 width:150 min:0.2 max:3.0 value:_cfg.mouse_steer_sensitivity];
+    [extrasInner addSubview:_mouseSensSlider];
+
+    _mouseSteerCheck = [NSButton checkboxWithTitle:@"Mouse steering" target:nil action:nil];
+    _mouseSteerCheck.frame = NSMakeRect(12, 62, 150, kRowHeight);
+    _mouseSteerCheck.state = _cfg.mouse_steering ? NSControlStateValueOn : NSControlStateValueOff;
+    _mouseSteerCheck.controlSize = NSControlSizeSmall;
+    [extrasInner addSubview:_mouseSteerCheck];
+
+    _wheelScrollCheck = [NSButton checkboxWithTitle:@"Mouse wheel scrolls menus" target:nil action:nil];
+    _wheelScrollCheck.frame = NSMakeRect(180, 62, 240, kRowHeight);
+    _wheelScrollCheck.state = _cfg.mouse_wheel_scroll ? NSControlStateValueOn : NSControlStateValueOff;
+    _wheelScrollCheck.controlSize = NSControlSizeSmall;
+    [extrasInner addSubview:_wheelScrollCheck];
+
+    [self addText:@"M or middle click toggles mouse steering in-game. Rumble needs a haptic pad."
+             font:[NSFont systemFontOfSize:11.0]
+            color:[NSColor secondaryLabelColor]
+           toView:extrasInner x:12 y:90 width:kContentWidth - 24 lines:1];
+
+    // ---- About & credits ----
+    NSBox* aboutBox = [self addSection:@"About & credits" toView:content
+                                     x:kMargin y:aboutY width:kContentWidth height:aboutBoxH];
+    NSView* aboutInner = [self innerViewOf:aboutBox];
+    [_layoutRoots addObject:aboutInner];
+
+    [self addText:@"macOS port by RegorTheDodger · built on PythonnXD's Real Racing 3 PC port · GPL-3.0"
+             font:[NSFont systemFontOfSize:11.0]
+            color:[NSColor secondaryLabelColor]
+           toView:aboutInner x:12 y:6 width:kContentWidth - 24 lines:2];
+    _autoUpdateCheck = [NSButton checkboxWithTitle:@"Check for updates at launch"
+                                            target:nil action:nil];
+    _autoUpdateCheck.frame = NSMakeRect(12, 38, 230, kRowHeight);
+    _autoUpdateCheck.state = _cfg.auto_check_updates ? NSControlStateValueOn : NSControlStateValueOff;
+    _autoUpdateCheck.controlSize = NSControlSizeSmall;
+    [aboutInner addSubview:_autoUpdateCheck];
+
+    struct { NSString* title; SEL action; CGFloat width; } about_buttons[] = {
+        {@"Original port (PythonnXD)", @selector(openOriginalPort:), 170.0},
+        {@"This port's releases", @selector(openForkReleases:), 150.0},
+        {@"Support PythonnXD", @selector(openDonation:), 150.0},
+        {@"Check for updates", @selector(checkUpdatesNow:), 150.0},
+    };
+    CGFloat aboutButtonX = 12;
+    for (const auto& b : about_buttons) {
+        NSButton* button = [NSButton buttonWithTitle:b.title target:self action:b.action];
+        button.frame = NSMakeRect(aboutButtonX, 64, b.width, 26);
+        button.bezelStyle = NSBezelStyleRounded;
+        button.controlSize = NSControlSizeSmall;
+        [aboutInner addSubview:button];
+        aboutButtonX += b.width + 6;
+    }
+
+    // ---- Footer actions (always visible) ----
     NSButton* quit = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitTapped:)];
-    quit.frame = NSMakeRect(kMargin + kContentWidth - 90, actionsY, 90, 32);
+    quit.frame = NSMakeRect(kMargin + kContentWidth - 90, 10, 90, 32);
     quit.bezelStyle = NSBezelStyleRounded;
-    [content addSubview:quit];
+    [footer addSubview:quit];
 
     NSButton* play = [NSButton buttonWithTitle:@"Play" target:self action:@selector(playTapped:)];
-    play.frame = NSMakeRect(kMargin + kContentWidth - 90 - 12 - 120, actionsY, 120, 32);
+    play.frame = NSMakeRect(kMargin + kContentWidth - 90 - 12 - 120, 10, 120, 32);
     play.bezelStyle = NSBezelStyleRounded;
     play.keyEquivalent = @"\r";
-    [content addSubview:play];
+    [footer addSubview:play];
 
+    [self addText:[NSString stringWithFormat:@"v%s", kPortVersion]
+             font:[NSFont systemFontOfSize:11.0]
+            color:[NSColor secondaryLabelColor]
+           toView:footer x:kMargin y:18 width:220 lines:1];
+
+    [self reloadVersionProfiles];
     [self refreshStatus];
 }
 
 - (void)refreshStatus {
     GameDataStatus st = CheckGameDataStatus(_cfg);
     NSMutableString* text = [NSMutableString string];
-    if (st.has_libs && st.has_depot) {
+    if (st.is_arm32) {
+        [text appendString:@"ARMv7 (armeabi-v7a) APK — not supported on macOS. Pick an arm64-v8a APK."];
+    } else if (st.CanLaunch()) {
         [text appendString:@"Ready to launch."];
     } else {
         [text appendString:@"Not ready — "];
         if (!st.has_libs) {
             [text appendString:@"game libraries missing (choose an APK, then click Extract libraries). "];
         }
-        if (!st.has_depot) {
+        if (!st.has_depot && !st.is_project_resurrection) {
             [text appendString:@"data folder missing (choose com.ea.games.r3_row)."];
         }
     }
-    [text appendFormat:@"\nGPU pack: %s · GUI assets: %s · build: %s",
+    [text appendFormat:@"\nGPU pack: %s · GUI assets: %s · build: %s · profile: %s",
                         DepotGpuFormatToString(st.depot_profile.gpu_format),
                         DepotGuiTierToDirName(st.depot_profile.gui_tier),
                         st.depot_profile.cache_build_id.empty() ? "unknown"
-                                                              : st.depot_profile.cache_build_id.c_str()];
+                                                              : st.depot_profile.cache_build_id.c_str(),
+                        _cfg.active_version.empty() ? "Default (legacy)"
+                                                    : _cfg.active_version.c_str()];
     _status.stringValue = text;
-    _status.textColor = (st.has_libs && st.has_depot) ? [NSColor systemGreenColor]
-                                                      : [NSColor systemOrangeColor];
+    const bool ready = st.CanLaunch() && !st.is_arm32;
+    _status.textColor = ready ? [NSColor systemGreenColor] : [NSColor systemOrangeColor];
 }
 
 // Print every control we placed, checking siblings for overlap and for controls
@@ -665,6 +1078,9 @@ static std::filesystem::path ExecutableDir() {
     }
     std::string status;
     bool ok = ExtractArm64LibsFromApk(_cfg.apk_path, _cfg.work_bins_dir, status);
+    if (ok && !_cfg.active_version.empty()) {
+        SaveVersionProfileMeta([self versionBaseDir], _cfg.active_version, _cfg);
+    }
     [self alert:[NSString stringWithUTF8String:status.c_str()]
           title:ok ? @"Extraction complete" : @"Extraction failed"];
     [self refreshStatus];
@@ -750,12 +1166,39 @@ static std::filesystem::path ExecutableDir() {
     _cfg.fullscreen = (_cfg.window_mode == WindowMode::Fullscreen);
     _cfg.borderless = (_cfg.window_mode == WindowMode::Borderless);
 
+    // Primary/secondary keys (upstream v1.3.1 layout).
+    const NSUInteger key_count = std::min(_keyPriPopups.count, _keySecPopups.count);
+    for (NSUInteger i = 0; i < key_count && i < std::size(kKeyBindingRows); ++i) {
+        _cfg.*(kKeyBindingRows[i].primary) = PopupKey(_keyPriPopups[i]);
+        _cfg.*(kKeyBindingRows[i].secondary) = PopupKey(_keySecPopups[i]);
+    }
+
+    _cfg.gamepad_rumble = (_rumbleCheck.state == NSControlStateValueOn);
+    _cfg.gamepad_rumble_strength = static_cast<float>(_rumbleSlider.doubleValue);
+    _cfg.gamepad_deadzone = static_cast<float>(_deadzoneSlider.doubleValue);
+    _cfg.gamepad_sensitivity = static_cast<float>(_padSensSlider.doubleValue);
+    _cfg.mouse_steering = (_mouseSteerCheck.state == NSControlStateValueOn);
+    _cfg.mouse_steer_sensitivity = static_cast<float>(_mouseSensSlider.doubleValue);
+    _cfg.mouse_wheel_scroll = (_wheelScrollCheck.state == NSControlStateValueOn);
+    _cfg.auto_check_updates = (_autoUpdateCheck.state == NSControlStateValueOn);
+
     GameDataStatus st = CheckGameDataStatus(_cfg);
-    if (!st.has_libs || !st.has_depot) {
+    if (st.is_arm32) {
+        [self alert:@"This APK is 32-bit (armeabi-v7a). The macOS port needs an arm64-v8a APK: "
+                     "macOS reserves the low 4 GB that 32-bit guest code must be mapped into. "
+                     "Use the Windows build for RR3 v3.6.0 / ARMv7."
+              title:@"32-bit APK not supported"];
+        return;
+    }
+    if (!st.CanLaunch()) {
         [self alert:@"Set the APK and data folder first (then Extract libraries)." title:@"Not ready"];
         return;
     }
 
+    // Remember this profile's APK and data folder so switching versions restores them.
+    if (!_cfg.active_version.empty()) {
+        SaveVersionProfileMeta([self versionBaseDir], _cfg.active_version, _cfg);
+    }
     SaveConfig(_opts.config_path, _cfg);
     _playPressed = YES;
     _launcherDone = YES;
@@ -783,7 +1226,7 @@ static std::filesystem::path ExecutableDir() {
 // Render the launcher window's own view hierarchy to a PNG without showing it on
 // screen: cacheDisplay draws every subview (PDF rendering skips most controls).
 - (BOOL)writeSnapshot:(NSString*)path {
-    NSView* view = _window.contentView;
+    NSView* view = _layoutRoots.firstObject ?: _window.contentView;
     // Layer-backed (glass) controls only draw once the window has a backing store.
     // Park it far off-screen so nothing ever appears on the user's display.
     [_window setFrameOrigin:NSMakePoint(-30000, -30000)];

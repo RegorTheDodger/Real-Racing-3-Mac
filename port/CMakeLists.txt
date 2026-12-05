@@ -21,8 +21,8 @@ set(BOOST_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/boost" CACHE PATH "" FOR
 set(Boost_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/boost" CACHE PATH "" FORCE)
 set(Boost_NO_SYSTEM_PATHS ON CACHE BOOL "" FORCE)
 
-# ---- Dynarmic (A64 only, bundled externals) ----
-set(DYNARMIC_FRONTENDS "A64" CACHE STRING "" FORCE)
+# ---- Dynarmic (A32 + A64, bundled externals) ----
+set(DYNARMIC_FRONTENDS "A32;A64" CACHE STRING "" FORCE)
 set(DYNARMIC_TESTS OFF CACHE BOOL "" FORCE)
 set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
 set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
@@ -73,9 +73,10 @@ foreach(dll ${RR3_RUNTIME_DLLS})
     configure_file("${dll}" "${CMAKE_BINARY_DIR}/${dll_name}" COPYONLY)
 endforeach()
 
-# ---- Core config + distribution tools + updater library ----
+# ---- Core config + distribution tools + updater + Discord RPC library ----
 add_library(rr3_config_lib STATIC
     src/config.cpp
+    src/discord_rpc.cpp
     src/dist_tools.cpp
     src/updater.cpp
 )
@@ -210,6 +211,7 @@ target_link_libraries(rr3_pc PRIVATE
     ole32
     shell32
     uxtheme
+    winmm
 )
 target_compile_definitions(rr3_pc PRIVATE SDL_MAIN_HANDLED)
 if(MSVC)
