@@ -11,7 +11,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <sstream>
 
 #include "rg_etc1.h"
@@ -569,6 +571,7 @@ GlesBridge::~GlesBridge() {
 }
 
 bool GlesBridge::Init(HWND hwnd, int width, int height, const PcConfig& cfg, int fixed_render_h) {
+    MbResetState();
     hwnd_ = hwnd;
     cfg_ = cfg;
     window_w_ = std::max(1, width);
@@ -660,7 +663,10 @@ bool GlesBridge::Init(HWND hwnd, int width, int height, const PcConfig& cfg, int
     };
 
     EGLConfig egl_cfg = nullptr;
-    int req_msaa = (cfg_.msaa_samples >= 2 && fixed_render_h_ == 0 && std::fabs(scale - 1.0f) < 0.01f)
+    // Motion blur renders the scene through a single-sample scale target, so a
+    // multisampled EGL config would not apply to it (same as render_scale != 1).
+    int req_msaa = (cfg_.msaa_samples >= 2 && fixed_render_h_ == 0 &&
+                    std::fabs(scale - 1.0f) < 0.01f && !MotionBlurEnabled())
                        ? cfg_.msaa_samples
                        : 0;
     if (!choose_cfg(req_msaa, egl_cfg)) {
@@ -812,7 +818,7 @@ void GlesBridge::Shutdown() {
 }
 
 void GlesBridge::DestroyScaleFbo() {
-    DestroyBlurResources();
+    MbDestroyTargets();
     if (scale_fbo_) { glDeleteFramebuffers(1, &scale_fbo_); scale_fbo_ = 0; }
     if (scale_color_tex_) { glDeleteTextures(1, &scale_color_tex_); scale_color_tex_ = 0; }
     if (scale_depth_rb_) { glDeleteRenderbuffers(1, &scale_depth_rb_); scale_depth_rb_ = 0; }
@@ -820,227 +826,7 @@ void GlesBridge::DestroyScaleFbo() {
     if (blit_vbo_) { glDeleteBuffers(1, &blit_vbo_); blit_vbo_ = 0; }
 }
 
-void GlesBridge::DestroyBlurTargets() {
-    if (blur_tex_) { glDeleteTextures(1, &blur_tex_); blur_tex_ = 0; }
-    if (blur_fbo_) { glDeleteFramebuffers(1, &blur_fbo_); blur_fbo_ = 0; }
-    for (int i = 0; i < 3; ++i) {
-        if (blur_history_tex_[i]) glDeleteTextures(1, &blur_history_tex_[i]);
-        if (blur_history_fbo_[i]) glDeleteFramebuffers(1, &blur_history_fbo_[i]);
-        blur_history_tex_[i] = 0;
-        blur_history_fbo_[i] = 0;
-    }
-    blur_target_w_ = 0;
-    blur_target_h_ = 0;
-    blur_history_index_ = 0;
-    blur_history_count_ = 0;
-    blur_history_valid_ = false;
-}
-
-void GlesBridge::DestroyBlurResources() {
-    DestroyBlurTargets();
-    if (blur_prog_) { glDeleteProgram(blur_prog_); blur_prog_ = 0; }
-    if (blur_composite_prog_) { glDeleteProgram(blur_composite_prog_); blur_composite_prog_ = 0; }
-    blur_taps_ = 0;
-    blur_strength_ = 0.0f;
-    blur_gain_ = 0.0f;
-    blur_prog_taps_ = 0;
-    blur_loc_tex_ = blur_loc_prev_ = blur_loc_strength_ = blur_loc_gain_ = blur_loc_aspect_ = -1;
-    comp_loc_tex_ = comp_loc_blur_ = -1;
-    blur_announced_ = false;
-}
-
-void GlesBridge::CreateBlurResources() {
-    DestroyBlurTargets();
-    if (cfg_.motion_blur == MotionBlurMode::Off || !scale_fbo_) return;
-
-    switch (cfg_.motion_blur) {
-        case MotionBlurMode::Low:    blur_taps_ = 4;  blur_strength_ = 0.016f; blur_gain_ = 8.0f; break;
-        case MotionBlurMode::Medium: blur_taps_ = 8;  blur_strength_ = 0.026f; blur_gain_ = 10.0f; break;
-        case MotionBlurMode::High:   blur_taps_ = 12; blur_strength_ = 0.036f; blur_gain_ = 12.0f; break;
-        default: return;
-    }
-
-    blur_target_w_ = std::max(2, render_w_ / 4);
-    blur_target_h_ = std::max(2, render_h_ / 4);
-
-    if (blur_prog_ && blur_prog_taps_ != blur_taps_) {
-        glDeleteProgram(blur_prog_); blur_prog_ = 0;
-        glDeleteProgram(blur_composite_prog_); blur_composite_prog_ = 0;
-        blur_prog_taps_ = 0;
-    }
-
-    GLint prev_tex = 0, prev_act = 0, prev_fbo = 0;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_act);
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
-
-    auto make_target = [](GLuint& tex, GLuint& fbo, int w, int h) -> bool {
-        glGenTextures(1, &tex);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glGenFramebuffers(1, &fbo);
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-        return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    };
-
-    bool targets_ok = make_target(blur_tex_, blur_fbo_, blur_target_w_, blur_target_h_);
-    for (int i = 0; targets_ok && i < 3; ++i) {
-        targets_ok = make_target(blur_history_tex_[i], blur_history_fbo_[i],
-                                 blur_target_w_, blur_target_h_);
-    }
-    if (!targets_ok) {
-        std::fprintf(stderr, "[GLES] Motion blur targets incomplete; disabling blur\n");
-        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
-        glActiveTexture(static_cast<GLenum>(prev_act));
-        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
-        DestroyBlurResources();
-        return;
-    }
-    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
-    glActiveTexture(static_cast<GLenum>(prev_act));
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
-
-    // Quarter-res radial speed blur. Motion blur is low-frequency, so the sharp
-    // full-res frame is composited back over it. The 3x3 frame-difference probe
-    // ignores uniform brightness changes (fades) and keeps static menus sharp.
-    static const char* kVs =
-        "attribute vec2 aPos;\n"
-        "varying vec2 vUv;\n"
-        "void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
-    std::string fs =
-        "#define TAPS " + std::to_string(blur_taps_) + "\n"
-        "precision mediump float;\n"
-        "varying vec2 vUv;\n"
-        "uniform sampler2D uTex;\n"
-        "uniform sampler2D uPrev;\n"
-        "uniform float uStrength;\n"
-        "uniform float uGain;\n"
-        "uniform float uAspect;\n"
-        "void main() {\n"
-        "  vec3 cur = texture2D(uTex, vUv).rgb;\n"
-        "  float d = 0.0;\n"
-        "  for (int gy = 0; gy < 3; ++gy) {\n"
-        "    for (int gx = 0; gx < 3; ++gx) {\n"
-        "      vec2 p = vec2(0.25 + 0.25 * float(gx), 0.25 + 0.25 * float(gy));\n"
-        "      vec3 dc = texture2D(uTex, p).rgb - texture2D(uPrev, p).rgb;\n"
-        "      float mean = (dc.r + dc.g + dc.b) * 0.333333;\n"
-        "      d += abs(dc.r - mean) + abs(dc.g - mean) + abs(dc.b - mean);\n"
-        "    }\n"
-        "  }\n"
-        "  d *= 0.111111;\n"
-        "  vec2 dir = (vUv - vec2(0.5)) * vec2(uAspect, 1.0);\n"
-        "  float edge = smoothstep(0.08, 0.55, length(dir));\n"
-        "  float amt = clamp((d - 0.008) * uGain, 0.0, 1.0) * edge;\n"
-        "  float hud = max(1.0 - smoothstep(0.08, 0.22, vUv.y),\n"
-        "                  smoothstep(0.82, 0.94, vUv.y));\n"
-        "  amt *= 1.0 - 0.85 * hud;\n"
-        "  vec3 sum = cur;\n"
-        "  float wsum = 1.0;\n"
-        "  for (int i = 1; i < TAPS; ++i) {\n"
-        "    float t = float(i) / float(TAPS - 1);\n"
-        "    vec2 uv = clamp(vUv - dir * uStrength * amt * t, vec2(0.0), vec2(1.0));\n"
-        "    float w = 1.0 - 0.6 * t;\n"
-        "    sum += texture2D(uTex, uv).rgb * w;\n"
-        "    wsum += w;\n"
-        "  }\n"
-        "  gl_FragColor = vec4(sum / wsum, amt);\n"
-        "}\n";
-    static const char* kCompositeFs =
-        "precision mediump float;\n"
-        "varying vec2 vUv;\n"
-        "uniform sampler2D uTex;\n"
-        "uniform sampler2D uBlur;\n"
-        "void main() {\n"
-        "  vec3 sharp = texture2D(uTex, vUv).rgb;\n"
-        "  vec4 blurred = texture2D(uBlur, vUv);\n"
-        "  gl_FragColor = vec4(mix(sharp, blurred.rgb, blurred.a), 1.0);\n"
-        "}\n";
-
-    if (!blur_prog_ || !blur_composite_prog_) {
-    if (blur_prog_) { glDeleteProgram(blur_prog_); blur_prog_ = 0; }
-    if (blur_composite_prog_) { glDeleteProgram(blur_composite_prog_); blur_composite_prog_ = 0; }
-    GLuint vs = glCreateShader(GL_VERTEX_SHADER);
-    glShaderSource(vs, 1, &kVs, nullptr);
-    glCompileShader(vs);
-    const char* fs_ptr = fs.c_str();
-    GLuint sh = glCreateShader(GL_FRAGMENT_SHADER);
-    glShaderSource(sh, 1, &fs_ptr, nullptr);
-    glCompileShader(sh);
-    const char* comp_ptr = kCompositeFs;
-    GLuint comp_sh = glCreateShader(GL_FRAGMENT_SHADER);
-    glShaderSource(comp_sh, 1, &comp_ptr, nullptr);
-    glCompileShader(comp_sh);
-
-    auto shader_ok = [](GLuint shader) -> bool {
-        GLint ok = 0;
-        glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-        if (!ok) {
-            char log[512]{};
-            glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-            std::fprintf(stderr, "[GLES] Motion blur shader failed; disabling blur: %s\n", log);
-        }
-        return ok != 0;
-    };
-    if (!shader_ok(vs) || !shader_ok(sh) || !shader_ok(comp_sh)) {
-        glDeleteShader(vs);
-        glDeleteShader(sh);
-        glDeleteShader(comp_sh);
-        DestroyBlurResources();
-        return;
-    }
-
-    auto link = [](GLuint vsrc, GLuint fsrc) -> GLuint {
-        GLuint prog = glCreateProgram();
-        glAttachShader(prog, vsrc);
-        glAttachShader(prog, fsrc);
-        glBindAttribLocation(prog, 0, "aPos");
-        glLinkProgram(prog);
-        GLint ok = 0;
-        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            char log[512]{};
-            glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
-            std::fprintf(stderr, "[GLES] Motion blur program failed; disabling blur: %s\n", log);
-            glDeleteProgram(prog);
-            return 0;
-        }
-        return prog;
-    };
-    blur_prog_ = link(vs, sh);
-    blur_composite_prog_ = link(vs, comp_sh);
-    glDeleteShader(vs);
-    glDeleteShader(sh);
-    glDeleteShader(comp_sh);
-    if (!blur_prog_ || !blur_composite_prog_) {
-        DestroyBlurResources();
-        return;
-    }
-    blur_prog_taps_ = blur_taps_;
-    blur_loc_tex_ = glGetUniformLocation(blur_prog_, "uTex");
-    blur_loc_prev_ = glGetUniformLocation(blur_prog_, "uPrev");
-    blur_loc_strength_ = glGetUniformLocation(blur_prog_, "uStrength");
-    blur_loc_gain_ = glGetUniformLocation(blur_prog_, "uGain");
-    blur_loc_aspect_ = glGetUniformLocation(blur_prog_, "uAspect");
-    comp_loc_tex_ = glGetUniformLocation(blur_composite_prog_, "uTex");
-    comp_loc_blur_ = glGetUniformLocation(blur_composite_prog_, "uBlur");
-    }
-
-    if (!blur_announced_) {
-        std::fprintf(stdout, "[GLES] Motion blur: %s (%d taps, strength %.3f, target=%dx%d)\n",
-                     MotionBlurToString(cfg_.motion_blur), blur_taps_, blur_strength_,
-                     blur_target_w_, blur_target_h_);
-        blur_announced_ = true;
-    }
-}
-
 void GlesBridge::RebuildScaleFbo() {
-    DestroyBlurTargets();
     if (scale_fbo_) {
         glDeleteFramebuffers(1, &scale_fbo_); scale_fbo_ = 0;
         glDeleteTextures(1, &scale_color_tex_); scale_color_tex_ = 0;
@@ -1097,6 +883,13 @@ void GlesBridge::RebuildScaleFbo() {
         glAttachShader(blit_prog_, fs);
         glBindAttribLocation(blit_prog_, 0, "aPos");
         glLinkProgram(blit_prog_);
+        GLint blit_linked = 0;
+        glGetProgramiv(blit_prog_, GL_LINK_STATUS, &blit_linked);
+        blit_link_failed_ = !blit_linked;
+        if (!blit_linked) {
+            std::fprintf(stderr,
+                         "[GLES] present blit program failed to link; the window will be black\n");
+        }
         blit_loc_tex_ = glGetUniformLocation(blit_prog_, "uTex");
         glDeleteShader(vs);
         glDeleteShader(fs);
@@ -1110,13 +903,10 @@ void GlesBridge::RebuildScaleFbo() {
         glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_buf));
     }
 
-    if (scale_fbo_) {
-        CreateBlurResources();
-    }
-
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
     glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(prev_rb));
     glBindFramebuffer(GL_FRAMEBUFFER, scale_fbo_ ? scale_fbo_ : static_cast<GLuint>(prev_fbo));
+    mb_cur_fbo_ = scale_fbo_;
 }
 
 void GlesBridge::GetPresentRect(int& out_x, int& out_y, int& out_w, int& out_h) const {
@@ -1141,6 +931,16 @@ void GlesBridge::GetPresentRect(int& out_x, int& out_y, int& out_w, int& out_h) 
         out_x = 0;
         out_y = (wh - out_h) / 2;
     }
+}
+
+// Every full-screen pass draws the same quad from blit_vbo_ through attribute 0. Keeping
+// the setup in one place is what stops a pass from silently drawing with the game's
+// buffer still bound (which presents as a black window or a black composite).
+void GlesBridge::MbDrawFullscreenQuad() {
+    glBindBuffer(GL_ARRAY_BUFFER, blit_vbo_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
 void GlesBridge::BlitScaleFboToBackbuffer() {
@@ -1219,46 +1019,10 @@ void GlesBridge::BlitScaleFboToBackbuffer() {
     }
     glViewport(vx, vy, vw, vh);
 
-    const bool use_blur = blur_prog_ != 0 && blur_composite_prog_ != 0 &&
-                          blur_history_valid_ && blur_history_tex_[blur_history_index_] != 0;
-    glBindBuffer(GL_ARRAY_BUFFER, blit_vbo_);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
-    if (use_blur) {
-        // 1. Radial blur into the quarter-res target, writing strength into alpha.
-        glBindFramebuffer(GL_FRAMEBUFFER, blur_fbo_);
-        glViewport(0, 0, blur_target_w_, blur_target_h_);
-        glUseProgram(blur_prog_);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
-        glUniform1i(blur_loc_tex_, 0);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, blur_history_tex_[blur_history_index_]);
-        glUniform1i(blur_loc_prev_, 1);
-        glUniform1f(blur_loc_strength_, blur_strength_);
-        glUniform1f(blur_loc_gain_, blur_gain_);
-        glUniform1f(blur_loc_aspect_,
-                    static_cast<float>(render_w_) / static_cast<float>(std::max(1, render_h_)));
-        glActiveTexture(GL_TEXTURE0);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-        // 2. Composite the blurred edges over the sharp full-res frame.
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(vx, vy, vw, vh);
-        glUseProgram(blur_composite_prog_);
-        glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
-        glUniform1i(comp_loc_tex_, 0);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, blur_tex_);
-        glUniform1i(comp_loc_blur_, 1);
-        glActiveTexture(GL_TEXTURE0);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    } else {
-        glUseProgram(blit_prog_);
-        glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
-        glUniform1i(blit_loc_tex_, 0);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    }
+    glUseProgram(blit_prog_);
+    glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
+    glUniform1i(blit_loc_tex_, 0);
+    MbDrawFullscreenQuad();
 
     // Restore Vertex Attrib 0, VAO, and GL state
     glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_va0_buf));
@@ -1325,97 +1089,777 @@ void GlesBridge::SetVsync(bool enabled) {
     }
 }
 
-void GlesBridge::CaptureBlurHistory() {
-    if (!blur_prog_ || !blur_history_fbo_[blur_history_index_] || !blit_prog_ ||
-        !blit_vbo_ || !scale_fbo_) return;
+bool GlesBridge::MbDiagEnabled() {
+    if (!mb_diag_checked_) {
+        const char* v = std::getenv("RR3_MB_DEBUG");
+        mb_diag_ = v && *v && std::strcmp(v, "0") != 0;
+        mb_diag_checked_ = true;
+        if (mb_diag_) {
+            std::error_code ec;
+            std::filesystem::create_directories("/tmp/rr3-shaders", ec);
+            std::fprintf(stdout, "[MB] diagnostics on -> /tmp/rr3-shaders\n");
+        }
+    }
+    return mb_diag_;
+}
 
-    // Downsample the sharp frame into the quarter-res history texture. This replaces
-    // a full-res glCopyTexSubImage2D, which stalls the ANGLE/Metal pipeline.
-    GLint prev_fbo = 0, prev_prog = 0, prev_tex = 0, prev_act = 0, prev_abuf = 0;
-    GLint prev_vp[4] = {};
-    GLint prev_va0_enabled = 0, prev_va0_size = 4, prev_va0_type = GL_FLOAT;
-    GLint prev_va0_norm = 0, prev_va0_stride = 0, prev_va0_buf = 0;
-    void* prev_va0_ptr = nullptr;
-    GLboolean prev_cmask[4] = {1, 1, 1, 1};
-    GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
-    GLboolean prev_stencil = glIsEnabled(GL_STENCIL_TEST);
-    GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
-    GLboolean prev_blend = glIsEnabled(GL_BLEND);
-    GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_act);
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prev_abuf);
-    glGetIntegerv(GL_VIEWPORT, prev_vp);
-    glGetBooleanv(GL_COLOR_WRITEMASK, prev_cmask);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &prev_va0_enabled);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &prev_va0_size);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &prev_va0_type);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &prev_va0_norm);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &prev_va0_stride);
-    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &prev_va0_buf);
-    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &prev_va0_ptr);
+void GlesBridge::MbDumpShader(uint32_t shader, uint32_t type) {
+    if (!MbDiagEnabled()) return;
+    auto it = mb_shader_src_.find(shader);
+    if (it == mb_shader_src_.end() || it->second.empty()) return;
+    const char* ext = (type == 0x8B31u) ? "vert" : ((type == 0x8B30u) ? "frag" : "sh");
+    char path[160];
+    std::snprintf(path, sizeof(path), "/tmp/rr3-shaders/%u.%s", shader, ext);
+    FILE* f = std::fopen(path, "wb");
+    if (!f) return;
+    std::fwrite(it->second.data(), 1, it->second.size(), f);
+    std::fclose(f);
+}
 
-    static auto fn_bind_vao = reinterpret_cast<PFNGLBINDVERTEXARRAYOESPROC>(
-        eglGetProcAddress("glBindVertexArrayOES"));
-    GLint prev_vao = 0;
-    if (fn_bind_vao) {
-        glGetIntegerv(GL_VERTEX_ARRAY_BINDING_OES, &prev_vao);
-        if (prev_vao != 0) fn_bind_vao(0);
+void GlesBridge::MbIndexProgram(uint32_t program) {
+    if (!MbDiagEnabled() || !program) return;
+    GLint n = 0;
+    glGetProgramiv(static_cast<GLuint>(program), GL_ACTIVE_UNIFORMS, &n);
+    std::string desc;
+    char line[512];
+    for (GLint i = 0; i < n; ++i) {
+        char name[256]{};
+        GLsizei len = 0;
+        GLint size = 0;
+        GLenum type = 0;
+        glGetActiveUniform(static_cast<GLuint>(program), static_cast<GLuint>(i),
+                           sizeof(name) - 1, &len, &size, &type, name);
+        GLint loc = glGetUniformLocation(static_cast<GLuint>(program), name);
+        std::snprintf(line, sizeof(line), "  u[%d] loc=%d type=0x%x size=%d %s\n",
+                      static_cast<int>(i), static_cast<int>(loc),
+                      static_cast<unsigned>(type), static_cast<int>(size), name);
+        desc += line;
+    }
+    mb_program_uniforms_[program] = desc;
+    auto sit = mb_program_shaders_.find(program);
+    if (sit != mb_program_shaders_.end()) {
+        for (uint32_t sh : sit->second) {
+            auto t = mb_shader_type_.find(sh);
+            MbDumpShader(sh, t != mb_shader_type_.end() ? t->second : 0u);
+        }
+    }
+    std::fprintf(stdout, "[MB] program %u uniforms (%d):\n%s", program, static_cast<int>(n), desc.c_str());
+}
+
+namespace {
+// Blur policy constants, kept next to the diagnostics so the trigger and the matcher
+// cannot drift apart.
+constexpr int kMbMinSceneDraws = 24;        // skip helper passes with only a few 3D draws
+constexpr int kMbSceneDrawsNum = 3;         // a frame must reach 3/5 of the last frame's
+constexpr int kMbSceneDrawsDen = 5;         // 3D draw count before it is treated as the scene
+constexpr float kMbMovedEpsilon = 1e-4f;    // per-element matrix delta that counts as motion
+constexpr int kMbTaps = 32;                 // gather samples; the shader, log and docs derive from this
+constexpr int kMbVelocityReuseFrames = 2;   // repeated display frames may reuse velocity
+
+struct MbFrameDiag {
+    int is2d = 0, blend = 0, no_mvp = 0, no_prog = 0, no_attr = 0;
+};
+MbFrameDiag g_mbd;
+}  // namespace
+
+void GlesBridge::MbFrameSummary() {
+    if (!MbDiagEnabled() || mb_frame_draws_by_program_.empty()) return;
+    if ((swap_count_ % 30) != 0) { mb_frame_draws_by_program_.clear(); return; }
+    std::fprintf(stdout, "[MB] frame draws:");
+    int shown = 0;
+    for (const auto& kv : mb_frame_draws_by_program_) {
+        std::fprintf(stdout, " %u:%u", kv.first, kv.second);
+        if (++shown >= 14) break;
+    }
+    std::fprintf(stdout, "\n");
+    std::fprintf(stdout, "[MB] blur: rec=%zu matched=%zu replayed=%llu passes=%llu reuse=%d 2d=%d prog=%d mvp=%d blend=%d attr=%d%s\n",
+                 mb_draws_.size(), mb_matched_.size(),
+                 static_cast<unsigned long long>(mb_replay_draws_),
+                 static_cast<unsigned long long>(mb_blur_passes_), mb_vel_reused_ ? 1 : 0,
+                 g_mbd.is2d, g_mbd.no_prog, g_mbd.no_mvp, g_mbd.blend, g_mbd.no_attr,
+                 mb_targets_ready_ ? " ready" : "");
+    g_mbd = MbFrameDiag{};
+    mb_frame_draws_by_program_.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Velocity-buffer motion blur (per-object reprojection)
+// ---------------------------------------------------------------------------
+namespace {
+
+GLuint MbCompile(GLenum type, const char* src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512]{};
+        glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+        std::fprintf(stderr, "[MB] shader compile failed: %s\n", log);
+        glDeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+GLuint MbLink(const char* vs, const char* fs) {
+    GLuint v = MbCompile(GL_VERTEX_SHADER, vs);
+    GLuint f = MbCompile(GL_FRAGMENT_SHADER, fs);
+    if (!v || !f) { if (v) glDeleteShader(v); if (f) glDeleteShader(f); return 0; }
+    GLuint p = glCreateProgram();
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glBindAttribLocation(p, 0, "aPos");
+    glLinkProgram(p);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[512]{};
+        glGetProgramInfoLog(p, sizeof(log), nullptr, log);
+        std::fprintf(stderr, "[MB] program link failed: %s\n", log);
+        glDeleteProgram(p);
+        return 0;
+    }
+    return p;
+}
+
+PFNGLBINDVERTEXARRAYOESPROC MbBindVao() {
+    static auto fn = reinterpret_cast<PFNGLBINDVERTEXARRAYOESPROC>(eglGetProcAddress("glBindVertexArrayOES"));
+    return fn;
+}
+
+struct MbState {
+    GLint fbo = 0, prog = 0, vao = 0, abuf = 0, ebuf = 0;
+    GLint vp[4] = {0, 0, 0, 0};
+    GLboolean blend = 0, scissor = 0, depth = 0, stencil = 0, cull = 0;
+    GLboolean cmask[4] = {1, 1, 1, 1};
+    GLboolean dmask = 1;
+    GLint dfunc = GL_LESS, bsrc = GL_ONE, bdst = GL_ZERO, bsrc_a = GL_ONE, bdst_a = GL_ZERO;
+    GLfloat clear[4] = {0, 0, 0, 0};
+    GLint act = GL_TEXTURE0, tex0 = 0, tex1 = 0;
+    GLboolean va0_en = 1;
+    GLint va0_size = 4, va0_type = GL_FLOAT, va0_norm = 0, va0_stride = 0, va0_buf = 0;
+    void* va0_ptr = nullptr;
+
+    void Save() {
+        // The replay and the full-screen passes all run with VAO 0 bound, so VAO 0's own
+        // attribute 0 and element binding are what must be captured and restored. (The
+        // blit guard does the same; querying the guest VAO's attribute here and applying
+        // it to VAO 0 in Restore would clobber the guest's VAO-0 state.)
+        if (auto fn = MbBindVao()) {
+            glGetIntegerv(GL_VERTEX_ARRAY_BINDING_OES, &vao);
+            if (vao != 0) fn(0);
+        }
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+        glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &abuf);
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &ebuf);
+        glGetIntegerv(GL_VIEWPORT, vp);
+        glGetBooleanv(GL_COLOR_WRITEMASK, cmask);
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &dmask);
+        glGetIntegerv(GL_DEPTH_FUNC, &dfunc);
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+        glGetIntegerv(GL_BLEND_DST_RGB, &bdst);
+        glGetIntegerv(GL_BLEND_SRC_RGB, &bsrc);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &bdst_a);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &bsrc_a);
+        blend = glIsEnabled(GL_BLEND);
+        scissor = glIsEnabled(GL_SCISSOR_TEST);
+        depth = glIsEnabled(GL_DEPTH_TEST);
+        stencil = glIsEnabled(GL_STENCIL_TEST);
+        cull = glIsEnabled(GL_CULL_FACE);
+        glGetIntegerv(GL_ACTIVE_TEXTURE, &act);
+        glActiveTexture(GL_TEXTURE0);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex0);
+        glActiveTexture(GL_TEXTURE1);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex1);
+        glActiveTexture(static_cast<GLenum>(act));
+        GLint tmp = 0;
+        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &tmp);
+        va0_en = tmp != 0 ? 1 : 0;
+        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &va0_size);
+        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &va0_type);
+        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &va0_stride);
+        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &va0_buf);
+        tmp = 0;
+        glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED, &tmp);
+        va0_norm = tmp != 0 ? 1 : 0;
+        glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &va0_ptr);
     }
 
-    glActiveTexture(GL_TEXTURE0);
+    void Restore() {
+        // VAO 0 first: attribute 0 and the element binding belong to it, and the game's
+        // VAO is rebound afterwards untouched.
+        if (auto fn = MbBindVao()) fn(0);
+        glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(va0_buf));
+        glVertexAttribPointer(0, va0_size, static_cast<GLenum>(va0_type),
+                              static_cast<GLboolean>(va0_norm), va0_stride, va0_ptr);
+        if (va0_en) glEnableVertexAttribArray(0); else glDisableVertexAttribArray(0);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(ebuf));
+        if (auto fn = MbBindVao()) fn(static_cast<GLuint>(vao));
+        glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(abuf));
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tex1));
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tex0));
+        glActiveTexture(static_cast<GLenum>(act));
+        glUseProgram(static_cast<GLuint>(prog));
+        glViewport(vp[0], vp[1], vp[2], vp[3]);
+        glColorMask(cmask[0], cmask[1], cmask[2], cmask[3]);
+        glDepthMask(dmask);
+        glDepthFunc(static_cast<GLenum>(dfunc));
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        glBlendFuncSeparate(static_cast<GLenum>(bsrc), static_cast<GLenum>(bdst),
+                            static_cast<GLenum>(bsrc_a), static_cast<GLenum>(bdst_a));
+        if (blend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+        if (depth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+        if (scissor) glEnable(GL_SCISSOR_TEST); else glDisable(GL_SCISSOR_TEST);
+        if (stencil) glEnable(GL_STENCIL_TEST); else glDisable(GL_STENCIL_TEST);
+        if (cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+        glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(fbo));
+    }
+};
+
+} // namespace
+
+void GlesBridge::MbDestroyTargets() {
+    if (mb_vel_fbo_) { glDeleteFramebuffers(1, &mb_vel_fbo_); mb_vel_fbo_ = 0; }
+    if (mb_vel_tex_) { glDeleteTextures(1, &mb_vel_tex_); mb_vel_tex_ = 0; }
+    if (mb_vel_depth_) { glDeleteRenderbuffers(1, &mb_vel_depth_); mb_vel_depth_ = 0; }
+    if (mb_blur_fbo_) { glDeleteFramebuffers(1, &mb_blur_fbo_); mb_blur_fbo_ = 0; }
+    if (mb_blur_tex_) { glDeleteTextures(1, &mb_blur_tex_); mb_blur_tex_ = 0; }
+    if (mb_vel_prog_) { glDeleteProgram(mb_vel_prog_); mb_vel_prog_ = 0; }
+    if (mb_gather_prog_) { glDeleteProgram(mb_gather_prog_); mb_gather_prog_ = 0; }
+    if (mb_composite_prog_) { glDeleteProgram(mb_composite_prog_); mb_composite_prog_ = 0; }
+    mb_vel_u_mvp_ = mb_vel_u_mvp_prev_ = -1;
+    mb_g_color_ = mb_g_vel_ = mb_g_maxvel_ = mb_g_shutter_ = mb_c_blur_ = -1;
+    mb_targets_ready_ = false;
+    mb_vel_w_ = mb_vel_h_ = 0;
+}
+
+// GL object names and cached program metadata are per-context: drop them whenever a new
+// context is created so a rebuilt bridge never reuses stale handles.
+void GlesBridge::MbResetState() {
+    mb_vel_prog_ = mb_gather_prog_ = mb_composite_prog_ = 0;
+    mb_vel_fbo_ = mb_vel_tex_ = mb_vel_depth_ = 0;
+    mb_blur_fbo_ = mb_blur_tex_ = 0;
+    mb_vel_w_ = mb_vel_h_ = 0;
+    mb_targets_ready_ = false;
+    mb_prog_info_.clear();
+    mb_mvp_now_.clear();
+    mb_draws_.clear();
+    mb_prev_draws_.clear();
+    mb_prev_by_key_.clear();
+    mb_elem_buf_.clear();
+    mb_attribs_.clear();
+    mb_scene_3d_ = mb_prev_scene_3d_ = 0;
+    mb_blur_done_ = false;
+    mb_vel_valid_ = mb_vel_reused_ = false;
+    mb_vel_age_ = 0;
+    mb_blur_passes_ = mb_replay_draws_ = 0;
+    mb_cur_fbo_ = mb_cur_vao_ = mb_array_buf_ = 0;
+    mb_blend_ = false;
+}
+
+void GlesBridge::MbRecordProgram(uint32_t prog) {
+    MbIndexProgram(prog);
+    // Every world-space Mint3D program uses u_ModelToProj. A lone u_mvp uniform only
+    // shows up on a 2D UI shader here, so it is not accepted as an MVP source: doing so
+    // would mark that shader 3D and replay UI geometry into the velocity buffer.
+    MbProgInfo info;
+    info.mvp_loc = glGetUniformLocation(prog, "u_ModelToProj");
+    info.pos_attr = glGetAttribLocation(prog, "a_Position");
+    if (info.pos_attr < 0) info.pos_attr = glGetAttribLocation(prog, "a_pos");
+    if (info.pos_attr < 0) {
+        // Mint3D variants do not always use the two names above. Accept any active
+        // attribute whose name contains "pos" (case-insensitive); guessing by type alone
+        // risks replaying normals as positions.
+        GLint an = 0;
+        glGetProgramiv(prog, GL_ACTIVE_ATTRIBUTES, &an);
+        for (GLint i = 0; i < an && info.pos_attr < 0; ++i) {
+            char name[128]{};
+            GLsizei len = 0;
+            GLint size = 0;
+            GLenum type = 0;
+            glGetActiveAttrib(prog, static_cast<GLuint>(i), sizeof(name) - 1, &len, &size,
+                              &type, name);
+            if (type != GL_FLOAT_VEC3 && type != GL_FLOAT_VEC4) continue;
+            std::string lower(name);
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            // Reject names that are clearly another attribute family: replaying a normal
+            // or tangent as a position produces garbage streaks, worse than leaving the
+            // object sharp.
+            if (lower.find("pos") == std::string::npos) continue;
+            if (lower.find("norm") != std::string::npos || lower.find("nrm") != std::string::npos ||
+                lower.find("tan") != std::string::npos || lower.find("col") != std::string::npos ||
+                lower.find("uv") != std::string::npos) continue;
+            info.pos_attr = glGetAttribLocation(prog, name);
+        }
+    }
+    info.is_2d = info.mvp_loc < 0;
+    mb_prog_info_[prog] = info;
+}
+
+void GlesBridge::MbBuildPrograms() {
+    if (mb_vel_prog_ && mb_gather_prog_ && mb_composite_prog_) return;
+
+    static const char* kFullscreenVs =
+        "attribute vec2 aPos;\n"
+        "varying vec2 vUv;\n"
+        "void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }\n";
+
+    // Both frames' matrices are applied to the object-space vertex directly. This
+    // avoids inverting a matrix whose world-space translation can reach 1e5, where
+    // float32 cancellation would otherwise turn the reprojection into noise.
+    static const char* kVelVs =
+        "attribute vec3 aPos;\n"
+        "uniform mat4 uMVP;\n"
+        "uniform mat4 uMVPprev;\n"
+        "varying vec2 vVel;\n"
+        "varying float vDepth;\n"
+        "void main() {\n"
+        "  vec4 c = uMVP * vec4(aPos, 1.0);\n"
+        "  vec4 p = uMVPprev * vec4(aPos, 1.0);\n"
+        "  vVel = (c.w > 0.001 && p.w > 0.001) ? (c.xy / c.w - p.xy / p.w) * 0.5 : vec2(0.0);\n"
+        "  vDepth = clamp(c.w / 300.0, 0.0, 1.0);\n"
+        "  gl_Position = c;\n"
+        "}\n";
+    static const char* kVelFs =
+        "precision mediump float;\n"
+        "varying vec2 vVel;\n"
+        "varying float vDepth;\n"
+        "void main() { gl_FragColor = vec4(vVel * 4.0 + 0.5, vDepth, 1.0); }\n";
+
+    // kMbTaps jittered samples plus the centre at half resolution. Samples that land on a
+    // different depth layer are rejected, so a blurred car does not bleed onto the road.
+    // Each fragment gets its own phase from gl_FragCoord, so a long streak breaks up into
+    // fine grain instead of fixed banding.
+    static const std::string kGatherFs = [] {
+        char taps[256];
+        std::snprintf(taps, sizeof(taps),
+                      "  for (int i = 0; i < %d; ++i) {\n"
+                      "    float t = ((float(i) + j) / %d.0) * 2.0 - 1.0;\n",
+                      kMbTaps, kMbTaps);
+        return std::string(
+                   "precision mediump float;\n"
+                   "varying vec2 vUv;\n"
+                   "uniform sampler2D uColor;\n"
+                   "uniform sampler2D uVel;\n"
+                   "uniform float uMaxVel;\n"
+                   "uniform float uShutter;\n"
+                   "void main() {\n"
+                   "  vec4 vs = texture2D(uVel, vUv);\n"
+                   "  vec2 v = (vs.rg - 0.5) * 0.25 * uShutter;\n"
+                   "  float d = vs.b;\n"
+                   "  float len = length(v);\n"
+                   "  if (len > uMaxVel) v *= uMaxVel / max(len, 1e-5);\n"
+                   "  vec3 sum = texture2D(uColor, vUv).rgb * 2.5;\n"
+                   "  float wsum = 2.5;\n"
+                   "  float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);\n") +
+               taps +
+               "    vec2 suv = vUv + v * t;\n"
+               "    float sd = texture2D(uVel, suv).b;\n"
+               "    float w = 1.0 - smoothstep(0.0, 0.02, abs(sd - d));\n"
+               "    w *= 1.0 - 0.35 * abs(t);\n"
+               "    sum += texture2D(uColor, suv).rgb * w;\n"
+               "    wsum += w;\n"
+               "  }\n"
+               "  float amt = clamp(len * 14.0, 0.0, 1.0);\n"
+               "  gl_FragColor = vec4(sum / wsum, amt);\n"
+               "}\n";
+    }();
+
+    static const char* kCompositeFs =
+        "precision mediump float;\n"
+        "varying vec2 vUv;\n"
+        "uniform sampler2D uBlur;\n"
+        "void main() { gl_FragColor = texture2D(uBlur, vUv); }\n";
+
+    if (!mb_vel_prog_) mb_vel_prog_ = MbLink(kVelVs, kVelFs);
+    if (!mb_gather_prog_) mb_gather_prog_ = MbLink(kFullscreenVs, kGatherFs.c_str());
+    if (!mb_composite_prog_) mb_composite_prog_ = MbLink(kFullscreenVs, kCompositeFs);
+
+    if (mb_vel_prog_) {
+        mb_vel_u_mvp_ = glGetUniformLocation(mb_vel_prog_, "uMVP");
+        mb_vel_u_mvp_prev_ = glGetUniformLocation(mb_vel_prog_, "uMVPprev");
+    }
+    if (mb_gather_prog_) {
+        mb_g_color_ = glGetUniformLocation(mb_gather_prog_, "uColor");
+        mb_g_vel_ = glGetUniformLocation(mb_gather_prog_, "uVel");
+        mb_g_maxvel_ = glGetUniformLocation(mb_gather_prog_, "uMaxVel");
+        mb_g_shutter_ = glGetUniformLocation(mb_gather_prog_, "uShutter");
+    }
+    if (mb_composite_prog_) {
+        mb_c_blur_ = glGetUniformLocation(mb_composite_prog_, "uBlur");
+    }
+}
+
+void GlesBridge::MbPrepareTargets() {
+    if (cfg_.motion_blur == MotionBlurMode::Off || !scale_fbo_ || !blit_vbo_) return;
+    const int w = std::max(2, render_w_ / 2);
+    const int h = std::max(2, render_h_ / 2);
+    if (mb_targets_ready_ && w == mb_vel_w_ && h == mb_vel_h_) return;
+
+    MbDestroyTargets();
+    mb_vel_valid_ = false;  // the velocity texture is about to be recreated
+    MbBuildPrograms();
+
+    auto make_color = [](GLuint& tex, GLuint& fbo, int tw, int th) -> bool {
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    };
+
+    GLint prev_fbo = 0, prev_tex = 0, prev_rb = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev_rb);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, blur_history_fbo_[blur_history_index_]);
-    glViewport(0, 0, blur_target_w_, blur_target_h_);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_STENCIL_TEST);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glUseProgram(blit_prog_);
-    glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
-    glUniform1i(blit_loc_tex_, 0);
-    glBindBuffer(GL_ARRAY_BUFFER, blit_vbo_);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    bool ok = make_color(mb_vel_tex_, mb_vel_fbo_, w, h) &&
+              make_color(mb_blur_tex_, mb_blur_fbo_, w, h);
 
-    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_va0_buf));
-    glVertexAttribPointer(0, prev_va0_size, static_cast<GLenum>(prev_va0_type),
-                          static_cast<GLboolean>(prev_va0_norm), prev_va0_stride, prev_va0_ptr);
-    if (!prev_va0_enabled) glDisableVertexAttribArray(0);
-    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prev_abuf));
-    if (fn_bind_vao && prev_vao != 0) fn_bind_vao(static_cast<GLuint>(prev_vao));
+    if (ok) {
+        glGenRenderbuffers(1, &mb_vel_depth_);
+        glBindRenderbuffer(GL_RENDERBUFFER, mb_vel_depth_);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, mb_vel_fbo_);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, mb_vel_depth_);
+        ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    }
 
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
-    glActiveTexture(static_cast<GLenum>(prev_act));
-    glUseProgram(static_cast<GLuint>(prev_prog));
-    glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
-    glColorMask(prev_cmask[0], prev_cmask[1], prev_cmask[2], prev_cmask[3]);
-    if (prev_scissor) glEnable(GL_SCISSOR_TEST);
-    if (prev_stencil) glEnable(GL_STENCIL_TEST);
-    if (prev_depth) glEnable(GL_DEPTH_TEST);
-    if (prev_blend) glEnable(GL_BLEND);
-    if (prev_cull) glEnable(GL_CULL_FACE);
+    glBindRenderbuffer(GL_RENDERBUFFER, static_cast<GLuint>(prev_rb));
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prev_fbo));
-    if (++blur_history_count_ >= 3) blur_history_valid_ = true;
-    blur_history_index_ = (blur_history_index_ + 1) % 3;
+
+    mb_vel_w_ = w;
+    mb_vel_h_ = h;
+    mb_targets_ready_ = ok && mb_vel_prog_ && mb_gather_prog_ && mb_composite_prog_;
+    mb_build_failed_ = !mb_targets_ready_;
+    char active_note[64];
+    std::snprintf(active_note, sizeof(active_note), "active (%d taps, MSAA off)", kMbTaps);
+    if (cfg_.motion_blur != MotionBlurMode::Off) {
+        // Report the state that actually decides whether pixels blur, not the requested
+        // level: a failed program or target leaves the image sharp.
+        std::fprintf(stdout, "[RR3] Motion blur: %s, %dx%d targets, %s\n",
+                     MotionBlurToString(cfg_.motion_blur), w, h,
+                     mb_targets_ready_ ? active_note
+                                       : "unavailable (targets or programs failed to build)");
+        std::fflush(stdout);
+    }
+    if (MbDiagEnabled()) {
+        std::fprintf(stdout, "[MB] velocity targets %dx%d ready=%d\n", w, h, mb_targets_ready_ ? 1 : 0);
+    }
+}
+
+// A buffer the engine deletes mid-frame must never be replayed: binding or drawing from a
+// deleted name raises GL_INVALID_OPERATION and the game logs it. The record keeps its slot
+// (draw ordinals must stay aligned with the previous frame) but stops being replayed.
+void GlesBridge::MbPurgeBuffer(uint32_t id) {
+    if (!id) return;
+    for (auto& d : mb_draws_) {
+        if (d.pos_buffer == id || d.elem_buffer == id) d.drawable = false;
+    }
+}
+
+void GlesBridge::MbReplayDraw(bool indexed, uint32_t mode, int count, uint32_t type, uint64_t indices) {
+    if (!scale_fbo_ || cfg_.motion_blur == MotionBlurMode::Off) return;
+    if (mb_cur_fbo_ != scale_fbo_) return;
+    if (mb_draws_.size() >= 8192) return;
+
+    const uint32_t prog = mb_current_program_;
+    auto pit = mb_prog_info_.find(prog);
+    const bool is_2d = (pit != mb_prog_info_.end()) && pit->second.is_2d;
+
+    // The first 2D draw after a substantial 3D scene is the HUD boundary: the scene
+    // is complete and no UI has been composited into the colour target yet. The
+    // minimum 3D count skips early 2D helper passes (mirror/thumbnail renders) that
+    // would otherwise trigger the blur before the world has been drawn.
+    if (!is_2d) ++mb_scene_3d_;
+    const int needed_3d = std::max(kMbMinSceneDraws,
+                                   mb_prev_scene_3d_ * kMbSceneDrawsNum / kMbSceneDrawsDen);
+    if (!mb_blur_done_ && mb_scene_3d_ >= needed_3d && is_2d) MbApplyBlur();
+
+    MbDrawRec rec;
+    rec.ordinal = static_cast<int>(mb_draws_.size());
+    rec.program = prog;
+    rec.indexed = indexed;
+    rec.mode = mode;
+    rec.count = count;
+    rec.type = type;
+    rec.offset = indices;
+    auto mit = mb_mvp_now_.find(prog);
+    if (mit != mb_mvp_now_.end()) { rec.mvp = mit->second; rec.has_mvp = true; }
+
+    // World-space geometry with an MVP and a bound position buffer is replayed; 2D and
+    // unbuffered draws are retained only so the draw-order fallback stays aligned.
+    if (is_2d) ++g_mbd.is2d;
+    else if (pit == mb_prog_info_.end()) ++g_mbd.no_prog;
+    else if (!rec.has_mvp) ++g_mbd.no_mvp;
+    else if (mb_blend_) ++g_mbd.blend;
+    if (is_2d || pit == mb_prog_info_.end() || !rec.has_mvp ||
+        pit->second.pos_attr < 0) {
+        if (!is_2d && pit != mb_prog_info_.end() && rec.has_mvp &&
+            pit->second.pos_attr < 0) ++g_mbd.no_attr;
+        mb_draws_.push_back(rec);
+        return;
+    }
+    auto vait = mb_attribs_.find(mb_cur_vao_);
+    if (vait != mb_attribs_.end()) {
+        auto ait = vait->second.find(pit->second.pos_attr);
+        if (ait != vait->second.end() && ait->second.enabled && ait->second.buffer != 0) {
+            rec.pos_buffer = ait->second.buffer;
+            rec.pos_size = ait->second.size;
+            rec.pos_type = ait->second.type;
+            rec.pos_normalized = ait->second.normalized;
+            rec.pos_stride = ait->second.stride;
+            rec.pos_offset = ait->second.offset;
+            auto eit = mb_elem_buf_.find(mb_cur_vao_);
+            rec.elem_buffer = eit != mb_elem_buf_.end() ? eit->second : 0;
+            rec.drawable = !indexed || rec.elem_buffer != 0;
+        }
+    }
+    if (!rec.drawable) ++g_mbd.no_attr;
+    mb_draws_.push_back(rec);
+}
+
+// Pairs every replayable draw with its transform from the previous frame. Repeated
+// meshes (opponent cars sharing a VBO) are matched by occurrence; if the number of
+// occurrences for a key changed, occurrence order no longer identifies the same object
+// and the draw-order fallback is used instead. Returns how many draws actually moved.
+int GlesBridge::MbMatchPreviousFrame() {
+    mb_matched_.clear();
+    if (mb_draws_.empty()) return 0;
+    const auto key_of = [](const MbDrawRec& d) {
+        return std::make_tuple(d.program, d.pos_buffer, d.pos_offset, d.count, d.mode);
+    };
+
+    std::map<std::tuple<uint32_t, uint32_t, uint64_t, int, uint32_t>, size_t> totals;
+    for (const auto& d : mb_draws_) {
+        if (d.drawable) ++totals[key_of(d)];
+    }
+
+    std::map<std::tuple<uint32_t, uint32_t, uint64_t, int, uint32_t>, size_t> used;
+    int moved_count = 0;
+    for (const auto& d : mb_draws_) {
+        if (!d.drawable) continue;
+        const auto key = key_of(d);
+        const std::array<float, 16>* prev = nullptr;
+        auto kit = mb_prev_by_key_.find(key);
+        if (kit != mb_prev_by_key_.end() && kit->second.size() == totals[key]) {
+            size_t& n = used[key];
+            if (n < kit->second.size()) prev = &kit->second[n++];
+        }
+        if (!prev) {
+            const int idx = d.ordinal;
+            if (idx >= 0 && idx < static_cast<int>(mb_prev_draws_.size())) {
+                const MbDrawRec& c = mb_prev_draws_[static_cast<size_t>(idx)];
+                if (c.has_mvp && c.program == d.program) prev = &c.mvp;
+            }
+        }
+        if (!prev) continue;
+
+        bool moved = false;
+        for (int k = 0; k < 16; ++k) {
+            if (std::fabs(d.mvp[k] - (*prev)[k]) > kMbMovedEpsilon) { moved = true; break; }
+        }
+        if (moved) ++moved_count;
+        mb_matched_.push_back(MbMatchedDraw{&d, prev, moved});
+    }
+    return moved_count;
+}
+
+// Renders the matched draws into the half-resolution velocity target. One state
+// save/restore wraps the whole batch, so the bridge issues no GL queries per game draw
+// (which would stall the ANGLE/Metal pipeline).
+void GlesBridge::MbRenderVelocityPass() {
+    const bool diag = MbDiagEnabled();
+    auto bind_vao = MbBindVao();
+    if (bind_vao) bind_vao(0);
+    glUseProgram(mb_vel_prog_);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glEnableVertexAttribArray(0);
+    uint32_t last_buf = 0;
+
+    for (const MbMatchedDraw& m : mb_matched_) {
+        const MbDrawRec& d = *m.draw;
+        glUniformMatrix4fv(mb_vel_u_mvp_, 1, GL_FALSE, d.mvp.data());
+        glUniformMatrix4fv(mb_vel_u_mvp_prev_, 1, GL_FALSE, m.prev->data());
+        if (d.pos_buffer != last_buf) {
+            glBindBuffer(GL_ARRAY_BUFFER, d.pos_buffer);
+            last_buf = d.pos_buffer;
+        }
+        glVertexAttribPointer(0, d.pos_size, static_cast<GLenum>(d.pos_type),
+                              static_cast<GLboolean>(d.pos_normalized), d.pos_stride,
+                              reinterpret_cast<const void*>(static_cast<uintptr_t>(d.pos_offset)));
+        if (d.indexed) {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, d.elem_buffer);
+            glDrawElements(static_cast<GLenum>(d.mode), d.count, static_cast<GLenum>(d.type),
+                           reinterpret_cast<const void*>(static_cast<uintptr_t>(d.offset)));
+        } else {
+            glDrawArrays(static_cast<GLenum>(d.mode), static_cast<GLint>(d.offset), d.count);
+        }
+        ++mb_replay_draws_;
+        if (diag) {
+            GLenum e = glGetError();
+            if (e) {
+                std::fprintf(stdout,
+                             "[MB] GL error 0x%04x replay prog=%u idx=%d mode=0x%x count=%d type=0x%x "
+                             "pos_buf=%u elem_buf=%u offset=%llu\n",
+                             e, d.program, d.indexed ? 1 : 0, d.mode, d.count, d.type,
+                             d.pos_buffer, d.elem_buffer,
+                             static_cast<unsigned long long>(d.offset));
+            }
+        }
+    }
+    if (bind_vao) bind_vao(mb_cur_vao_);
+}
+
+static void MbDrainGlErrors(const char* where) {
+    for (int i = 0; i < 8; ++i) {
+        GLenum e = glGetError();
+        if (!e) return;
+        std::fprintf(stdout, "[MB] GL error 0x%04x after %s\n", e, where);
+    }
+}
+
+void GlesBridge::MbApplyBlur() {
+    if (!scale_fbo_ || !scale_color_tex_ || !blit_vbo_ || mb_blur_done_) return;
+    if (mb_draws_.empty() || mb_scene_3d_ == 0) return;
+    mb_blur_done_ = true;
+
+    MbPrepareTargets();
+    if (!mb_targets_ready_) return;
+
+    // The engine's simulation ticks at its own rate (~60 Hz) while the display may
+    // present faster, so roughly every other presented frame carries no new transform
+    // pair. Reusing the previous velocity keeps the smear continuous instead of pulsing
+    // to sharp on those frames; a genuinely static scene drops it after a couple of
+    // frames and then costs no GL work at all.
+    const int moved = MbMatchPreviousFrame();
+    mb_vel_reused_ = moved == 0;
+    if (moved == 0) {
+        if (!mb_vel_valid_ || ++mb_vel_age_ > kMbVelocityReuseFrames) {
+            mb_vel_reused_ = false;  // nothing drawn: the frame is sharp on purpose
+            return;
+        }
+    } else {
+        mb_vel_valid_ = true;
+        mb_vel_age_ = 0;
+    }
+
+    float shutter = 0.5f, maxvel = 0.030f;
+    switch (cfg_.motion_blur) {
+        case MotionBlurMode::Low:    shutter = 1.10f; maxvel = 0.030f; break;
+        case MotionBlurMode::Medium: shutter = 2.00f; maxvel = 0.060f; break;
+        case MotionBlurMode::High:   shutter = 3.20f; maxvel = 0.095f; break;
+        default: return;
+    }
+    // Diagnostic knob: exaggerates the shutter so the pipeline can be proven to reach the
+    // screen independently of taste/tuning.
+    static const float shutter_mult = [] {
+        const char* v = std::getenv("RR3_MB_SHUTTER_MULT");
+        return v ? std::max(0.0f, static_cast<float>(std::atof(v))) : 1.0f;
+    }();
+    shutter *= shutter_mult;
+    // Velocity is displacement between consecutive simulation steps, so the shutter is a
+    // fraction of one step and the look is independent of present rate: repeated frames
+    // reuse the same velocity, a slower display integrates several steps per frame.
+    const bool diag = MbDiagEnabled();
+    if (diag) MbDrainGlErrors("frame draw");
+
+    MbState st;
+    st.Save();
+
+    if (!mb_vel_reused_) {
+        glBindFramebuffer(GL_FRAMEBUFFER, mb_vel_fbo_);
+        glViewport(0, 0, mb_vel_w_, mb_vel_h_);
+        glDisable(GL_BLEND);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LEQUAL);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0.5f, 0.5f, 1.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        MbRenderVelocityPass();
+        if (diag) MbDrainGlErrors("velocity pass");
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, mb_blur_fbo_);
+    glViewport(0, 0, mb_vel_w_, mb_vel_h_);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(mb_gather_prog_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, scale_color_tex_);
+    glUniform1i(mb_g_color_, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, mb_vel_tex_);
+    glUniform1i(mb_g_vel_, 1);
+    glUniform1f(mb_g_maxvel_, maxvel);
+    glUniform1f(mb_g_shutter_, shutter);
+    MbDrawFullscreenQuad();
+    if (diag) MbDrainGlErrors("gather");
+
+    glBindFramebuffer(GL_FRAMEBUFFER, scale_fbo_);
+    glViewport(0, 0, render_w_, render_h_);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(mb_composite_prog_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, mb_blur_tex_);
+    glUniform1i(mb_c_blur_, 0);
+    MbDrawFullscreenQuad();
+    if (diag) MbDrainGlErrors("composite");
+
+    st.Restore();
+    if (diag) MbDrainGlErrors("restore");
+    ++mb_blur_passes_;
 }
 
 void GlesBridge::SwapBuffers() {
     if (!display_ || !surface_) return;
     if (scale_fbo_) {
+        // Fallback: if the scene produced no 2D draw to mark the HUD boundary,
+        // blur at present time (HUD then gets blurred too, which is rare).
+        if (!mb_blur_done_ && mb_scene_3d_ > 0) MbApplyBlur();
         BlitScaleFboToBackbuffer();
-        // Capture every frame into a three-deep ring. The blur samples the
-        // target three frames old, so the gate window is stable (no 1-in-3 pulse)
-        // and at 100+ FPS there is enough motion to measure.
-        CaptureBlurHistory();
     }
+    MbFrameSummary();
+    if (MbDiagEnabled()) MbDrainGlErrors("swap");
     eglSwapBuffers(static_cast<EGLDisplay>(display_), static_cast<EGLSurface>(surface_));
     ++swap_count_;
+
+    // New frame: this frame's transforms become last frame's reprojection source.
+    // Uniforms and GL state persist in the driver between frames, and the engine
+    // caches them, so the tracked copies persist too (no per-frame reset).
+    mb_prev_by_key_.clear();
+    for (const auto& d : mb_draws_) {
+        if (!d.drawable) continue;
+        mb_prev_by_key_[std::make_tuple(d.program, d.pos_buffer, d.pos_offset, d.count, d.mode)]
+            .push_back(d.mvp);
+    }
+    mb_prev_draws_.swap(mb_draws_);
+    mb_draws_.clear();
+    mb_prev_scene_3d_ = mb_scene_3d_;
+    mb_scene_3d_ = 0;
+    mb_blur_done_ = false;
+    mb_cur_fbo_ = scale_fbo_;
+
     if (scale_fbo_) {
         glBindFramebuffer(GL_FRAMEBUFFER, scale_fbo_);
     }
@@ -1510,7 +1954,7 @@ uint64_t GlesBridge::WrapDynamicProc(const char* name) {
     // ---- OES Vertex Array Object ----
     if (nm == "glBindVertexArrayOES" || nm == "glBindVertexArray") {
         auto f = reinterpret_cast<PFNGLBINDVERTEXARRAYOESPROC>(raw);
-        return reg([f](CpuContext& c) { f(c.GetW(0)); });
+        return reg([this, f](CpuContext& c) { mb_cur_vao_ = c.GetW(0); f(c.GetW(0)); });
     }
     if (nm == "glGenVertexArraysOES" || nm == "glGenVertexArrays") {
         auto f = reinterpret_cast<PFNGLGENVERTEXARRAYSOESPROC>(raw);
@@ -1661,8 +2105,12 @@ uint64_t GlesBridge::WrapDynamicProc(const char* name) {
     }
     if (nm == "glProgramBinaryOES" || nm == "glProgramBinary") {
         auto f = reinterpret_cast<PFNGLPROGRAMBINARYOESPROC>(raw);
-        return reg([f](CpuContext& c) {
-            f(c.GetW(0), c.GetW(1), CPtr<void>(c.GetX(2)), static_cast<GLint>(c.GetW(3)));
+        return reg([this, f](CpuContext& c) {
+            const GLuint prog = c.GetW(0);
+            f(prog, c.GetW(1), CPtr<void>(c.GetX(2)), static_cast<GLint>(c.GetW(3)));
+            GLint ok = 0;
+            glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+            if (ok) MbRecordProgram(prog);
         });
     }
 
@@ -1797,12 +2245,23 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
 
     // ---- All 142 GLES 2.0 core symbols ----
     fn("glActiveTexture", [](CpuContext& c) { glActiveTexture(c.GetW(0)); });
-    fn("glAttachShader", [](CpuContext& c) { glAttachShader(c.GetW(0), c.GetW(1)); });
+    fn("glAttachShader", [this](CpuContext& c) {
+        GLuint prog = c.GetW(0), sh = c.GetW(1);
+        glAttachShader(prog, sh);
+        if (MbDiagEnabled()) mb_program_shaders_[prog].push_back(sh);
+    });
     fn("glBindAttribLocation", [](CpuContext& c) { glBindAttribLocation(c.GetW(0), c.GetW(1), CPtr<GLchar>(c.GetX(2))); });
-    fn("glBindBuffer", [](CpuContext& c) { glBindBuffer(c.GetW(0), c.GetW(1)); });
+    fn("glBindBuffer", [this](CpuContext& c) {
+        const GLenum target = c.GetW(0);
+        const GLuint buf = c.GetW(1);
+        if (target == GL_ARRAY_BUFFER) mb_array_buf_ = buf;
+        else if (target == GL_ELEMENT_ARRAY_BUFFER) mb_elem_buf_[mb_cur_vao_] = buf;
+        glBindBuffer(target, buf);
+    });
     fn("glBindFramebuffer", [this](CpuContext& c) {
         GLuint fb = c.GetW(1);
         if (fb == 0 && scale_fbo_ != 0) fb = scale_fbo_;
+        mb_cur_fbo_ = fb;
         glBindFramebuffer(c.GetW(0), fb);
     });
     fn("glBindRenderbuffer", [](CpuContext& c) { glBindRenderbuffer(c.GetW(0), c.GetW(1)); });
@@ -1921,9 +2380,20 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
                             static_cast<GLsizei>(c.GetW(6)), static_cast<GLsizei>(c.GetW(7)));
     });
     fn("glCreateProgram", [](CpuContext& c) { c.SetW(0, glCreateProgram()); });
-    fn("glCreateShader", [](CpuContext& c) { c.SetW(0, glCreateShader(c.GetW(0))); });
+    fn("glCreateShader", [this](CpuContext& c) {
+        GLenum type = c.GetW(0);
+        GLuint sh = glCreateShader(type);
+        if (MbDiagEnabled()) mb_shader_type_[sh] = type;
+        c.SetW(0, sh);
+    });
     fn("glCullFace", [](CpuContext& c) { glCullFace(c.GetW(0)); });
-    fn("glDeleteBuffers", [](CpuContext& c) { glDeleteBuffers(static_cast<GLsizei>(c.GetW(0)), CPtr<GLuint>(c.GetX(1))); });
+    fn("glDeleteBuffers", [this](CpuContext& c) {
+        const GLsizei n = static_cast<GLsizei>(c.GetW(0));
+        const GLuint* ids = CPtr<GLuint>(c.GetX(1));
+        glDeleteBuffers(n, ids);
+        if (!ids) return;
+        for (GLsizei i = 0; i < n; ++i) MbPurgeBuffer(ids[i]);
+    });
     fn("glDeleteFramebuffers", [](CpuContext& c) { glDeleteFramebuffers(static_cast<GLsizei>(c.GetW(0)), CPtr<GLuint>(c.GetX(1))); });
     fn("glDeleteProgram", [](CpuContext& c) { glDeleteProgram(c.GetW(0)); });
     fn("glDeleteRenderbuffers", [](CpuContext& c) { glDeleteRenderbuffers(static_cast<GLsizei>(c.GetW(0)), CPtr<GLuint>(c.GetX(1))); });
@@ -1938,20 +2408,39 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
     });
     fn("glDepthFunc", [](CpuContext& c) { glDepthFunc(c.GetW(0)); });
     fn("glDepthMask", [](CpuContext& c) { glDepthMask(static_cast<GLboolean>(c.GetW(0))); });
+    // (depth mask is not tracked separately: the velocity pass always writes depth)
     fn("glDepthRangef", [](CpuContext& c) { glDepthRangef(c.GetS(0), c.GetS(1)); });
     fn("glDetachShader", [](CpuContext& c) { glDetachShader(c.GetW(0), c.GetW(1)); });
-    fn("glDisable", [](CpuContext& c) { glDisable(c.GetW(0)); });
-    fn("glDisableVertexAttribArray", [](CpuContext& c) { glDisableVertexAttribArray(c.GetW(0)); });
+    fn("glDisable", [this](CpuContext& c) {
+        const GLenum cap = c.GetW(0);
+        if (cap == GL_BLEND) mb_blend_ = false;
+        glDisable(cap);
+    });
+    fn("glDisableVertexAttribArray", [this](CpuContext& c) {
+        mb_attribs_[mb_cur_vao_][static_cast<int>(c.GetW(0))].enabled = false;
+        glDisableVertexAttribArray(c.GetW(0));
+    });
     fn("glDrawArrays", [this](CpuContext& c) {
         ++draw_calls_;
+        if (MbDiagEnabled()) ++mb_frame_draws_by_program_[mb_current_program_];
+        MbReplayDraw(false, c.GetW(0), static_cast<int>(c.GetW(2)), GL_UNSIGNED_SHORT, c.GetW(1));
         glDrawArrays(c.GetW(0), static_cast<GLint>(c.GetW(1)), static_cast<GLsizei>(c.GetW(2)));
     });
     fn("glDrawElements", [this](CpuContext& c) {
         ++draw_calls_;
+        if (MbDiagEnabled()) ++mb_frame_draws_by_program_[mb_current_program_];
+        MbReplayDraw(true, c.GetW(0), static_cast<int>(c.GetW(1)), c.GetW(2), c.GetX(3));
         glDrawElements(c.GetW(0), static_cast<GLsizei>(c.GetW(1)), c.GetW(2), CPtr<void>(c.GetX(3)));
     });
-    fn("glEnable", [](CpuContext& c) { glEnable(c.GetW(0)); });
-    fn("glEnableVertexAttribArray", [](CpuContext& c) { glEnableVertexAttribArray(c.GetW(0)); });
+    fn("glEnable", [this](CpuContext& c) {
+        const GLenum cap = c.GetW(0);
+        if (cap == GL_BLEND) mb_blend_ = true;
+        glEnable(cap);
+    });
+    fn("glEnableVertexAttribArray", [this](CpuContext& c) {
+        mb_attribs_[mb_cur_vao_][static_cast<int>(c.GetW(0))].enabled = true;
+        glEnableVertexAttribArray(c.GetW(0));
+    });
     fn("glFinish", [](CpuContext&) { glFinish(); });
     fn("glFlush", [](CpuContext&) { glFlush(); });
     fn("glFramebufferRenderbuffer", [](CpuContext& c) {
@@ -2062,11 +2551,12 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
     fn("glIsShader", [](CpuContext& c) { c.SetW(0, glIsShader(c.GetW(0))); });
     fn("glIsTexture", [](CpuContext& c) { c.SetW(0, glIsTexture(c.GetW(0))); });
     fn("glLineWidth", [](CpuContext& c) { glLineWidth(c.GetS(0)); });
-    fn("glLinkProgram", [](CpuContext& c) {
+    fn("glLinkProgram", [this](CpuContext& c) {
         GLuint prog = c.GetW(0);
         glLinkProgram(prog);
         GLint ok = 1;
         glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (ok) MbRecordProgram(prog);
         static int s_err_count = 0;
         if (!ok && s_err_count < 16) {
             ++s_err_count;
@@ -2100,20 +2590,33 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
         glShaderBinary(static_cast<GLsizei>(c.GetW(0)), CPtr<GLuint>(c.GetX(1)),
                        c.GetW(2), CPtr<void>(c.GetX(3)), static_cast<GLsizei>(c.GetW(4)));
     });
-    fn("glShaderSource", [](CpuContext& c) {
+    fn("glShaderSource", [this](CpuContext& c) {
         GLuint sh = c.GetW(0);
         GLsizei count = static_cast<GLsizei>(c.GetW(1));
         uint64_t str_arr = c.GetX(2);
         const GLint* lengths = CPtr<GLint>(c.GetX(3));
-        if (c.IsArm32() && str_arr && count > 0) {
-            std::vector<const GLchar*> ptrs(static_cast<size_t>(count));
+        std::vector<const GLchar*> ptrs;
+        if (str_arr && count > 0) {
+            const size_t step = c.IsArm32() ? 4u : 8u;
+            ptrs.resize(static_cast<size_t>(count));
             for (GLsizei i = 0; i < count; ++i) {
-                ptrs[static_cast<size_t>(i)] = CPtr<GLchar>(c.ReadPtr(str_arr + static_cast<uint64_t>(i) * 4));
+                ptrs[static_cast<size_t>(i)] = CPtr<GLchar>(c.ReadPtr(str_arr + static_cast<uint64_t>(i) * step));
             }
             glShaderSource(sh, count, ptrs.data(), lengths);
-            return;
+        } else {
+            glShaderSource(sh, count, CPtr<const GLchar*>(str_arr), lengths);
         }
-        glShaderSource(sh, count, CPtr<const GLchar*>(str_arr), lengths);
+        if (MbDiagEnabled()) {
+            std::string src;
+            for (GLsizei i = 0; i < count && i < static_cast<GLsizei>(ptrs.size()); ++i) {
+                const GLchar* p = ptrs[static_cast<size_t>(i)];
+                if (!p) continue;
+                GLint len = lengths ? lengths[i] : -1;
+                if (len < 0) src.append(p);
+                else src.append(p, static_cast<size_t>(len));
+            }
+            if (!src.empty()) mb_shader_src_[sh] = std::move(src);
+        }
     });
     fn("glStencilFunc", [](CpuContext& c) {
         glStencilFunc(c.GetW(0), static_cast<GLint>(c.GetW(1)), c.GetW(2));
@@ -2209,12 +2712,23 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
         glUniformMatrix3fv(static_cast<GLint>(c.GetW(0)), static_cast<GLsizei>(c.GetW(1)),
                            static_cast<GLboolean>(c.GetW(2)), CPtr<GLfloat>(c.GetX(3)));
     });
-    fn("glUniformMatrix4fv", [](CpuContext& c) {
-        glUniformMatrix4fv(static_cast<GLint>(c.GetW(0)), static_cast<GLsizei>(c.GetW(1)),
-                           static_cast<GLboolean>(c.GetW(2)), CPtr<GLfloat>(c.GetX(3)));
+    fn("glUniformMatrix4fv", [this](CpuContext& c) {
+        const GLint loc = static_cast<GLint>(c.GetW(0));
+        const GLsizei count = static_cast<GLsizei>(c.GetW(1));
+        const GLboolean transpose = static_cast<GLboolean>(c.GetW(2));
+        const GLfloat* v = CPtr<GLfloat>(c.GetX(3));
+        glUniformMatrix4fv(loc, count, transpose, v);
+        if (v && count >= 1) {
+            auto it = mb_prog_info_.find(mb_current_program_);
+            if (it != mb_prog_info_.end() && it->second.mvp_loc == loc) {
+                std::array<float, 16> m{};
+                for (int i = 0; i < 16; ++i) m[static_cast<size_t>(i)] = v[i];
+                mb_mvp_now_[mb_current_program_] = m;
+            }
+        }
     });
 
-    fn("glUseProgram", [](CpuContext& c) { glUseProgram(c.GetW(0)); });
+    fn("glUseProgram", [this](CpuContext& c) { mb_current_program_ = c.GetW(0); glUseProgram(c.GetW(0)); });
     fn("glValidateProgram", [](CpuContext& c) { glValidateProgram(c.GetW(0)); });
     fn("glVertexAttrib1f", [](CpuContext& c) {
         auto a = c.Args();
@@ -2243,8 +2757,16 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
         glVertexAttrib4f(idx, v0, v1, v2, v3);
     });
     fn("glVertexAttrib4fv", [](CpuContext& c) { glVertexAttrib4fv(c.GetW(0), CPtr<GLfloat>(c.GetX(1))); });
-    fn("glVertexAttribPointer", [](CpuContext& c) {
-        glVertexAttribPointer(c.GetW(0), static_cast<GLint>(c.GetW(1)), c.GetW(2),
+    fn("glVertexAttribPointer", [this](CpuContext& c) {
+        const GLuint index = c.GetW(0);
+        MbAttribState& st = mb_attribs_[mb_cur_vao_][static_cast<int>(index)];
+        st.buffer = mb_array_buf_;
+        st.size = static_cast<int>(c.GetW(1));
+        st.type = c.GetW(2);
+        st.normalized = c.GetW(3) != 0;
+        st.stride = static_cast<int>(c.GetW(4));
+        st.offset = reinterpret_cast<uint64_t>(CPtr<void>(c.GetX(5)));
+        glVertexAttribPointer(index, static_cast<GLint>(c.GetW(1)), c.GetW(2),
                               static_cast<GLboolean>(c.GetW(3)), static_cast<GLsizei>(c.GetW(4)),
                               CPtr<void>(c.GetX(5)));
     });

@@ -107,11 +107,31 @@ ninja -C build-mac
 ```
 
 The launcher saves draw distance, the profile name, secondary keys, mouse and gamepad
-settings. **Motion blur is disabled in v1.2** — the shader path remains in the tree but
-does not render correctly yet, so there is no launcher control and `motion_blur` is forced
-off at startup. It is tracked in the README roadmap. It defaults to Off; the effect is a quarter-resolution
-radial blur composited over the sharp frame, gated by frame-to-frame change so static
-menus, loading screens and fades stay sharp.
+settings, and the motion blur level. Motion blur defaults to Off and can be set to Low,
+Medium or High in the launcher, with `motion_blur=` in the config or `--motion-blur
+low|medium|high` on the command line.
+
+It is a per-object velocity-buffer blur. World-space scene draws (opaque and blended alike,
+about nine in ten in the test build) are replayed into a half-resolution velocity target
+with the bridge's own shader,
+using the current and the previous frame's model-view-projection matrix for the same mesh,
+so static geometry blurs with the camera and moving cars blur relative to it. A depth-aware
+gather then smears the scene and composites it back before the HUD is drawn, which keeps
+the HUD sharp. The whole batch is bounded by one GL state save/restore per frame.
+
+The engine simulates at ~60 Hz while the display can present faster, so a presented frame
+often carries no new transform; those frames reuse the previous velocity and re-run only
+the gather and composite, which keeps the smear continuous instead of pulsing. A static
+scene drops the cached velocity after two frames and costs nothing. The window title
+carries `MB:<level>` whenever a level other than Off is active — and `MB:<level> (failed)`
+if the pass could not be built — so the running game always shows what it is really doing. On the test machine (M-series, 1820x1024) a moving race
+measured about 3% average frame rate (High 113.8 vs Off 117.3 FPS) with a few percent on
+1%-low frame times; at the 120 FPS cap the pass is within noise (117.4 vs 117.3).
+`RR3_MB_SHUTTER_MULT=<n>` is a diagnostic that multiplies the shutter to exaggerate the
+effect.
+
+Because the velocity target and the scale target are single-sample, enabling motion blur
+turns MSAA off; `msaa_samples` has no effect while a blur level is selected.
 
 On first run the launcher asks for your APK and the `com.ea.games.r3_row` folder;
 it extracts `libRealRacing3.so`, `libc++_shared.so` and `libfmodex.so` into
@@ -250,7 +270,13 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
 
 ## Limitations and port notes
 
-* Motion blur is withdrawn from v1.2 (roadmap item); config/CLI values are ignored.
+* Motion blur is a per-object velocity-buffer pass. It is skipped automatically when the
+  half-resolution targets cannot be created, and it only covers world-space geometry drawn
+  with a model-view-projection uniform: 2D/HUD draws are excluded, and blended draws are
+  replayed (the engine keeps GL_BLEND enabled for much of the opaque scene) with blending
+  forced off in the velocity pass, so the depth test still sorts them correctly. Instanced
+  draws are not replayed. A hard camera cut carries one frame of exaggerated velocity
+  before the transform pair settles. It also disables MSAA (see above).
 * The self-updater is Windows-only. On macOS the launcher checks GitHub at startup and
   offers the new `.dmg` (Download / Later / Skip This Version); `--check-update` does the
   same from the terminal. Installation is still manual. Set `auto_check_updates=false`

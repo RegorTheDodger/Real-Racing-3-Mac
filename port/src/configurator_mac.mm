@@ -209,6 +209,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
     NSTextField* _apkField;
     NSPopUpButton* _modePopup;
     NSPopUpButton* _qualityPopup;
+    NSPopUpButton* _blurPopup;
     NSButton* _vsyncCheck;
     NSButton* _verboseCheck;
     NSPopUpButton* _versionPopup;
@@ -528,7 +529,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
 
     // Rows plus whatever NSBox spends on its title/insets (measured, not guessed).
     const CGFloat dataBoxH = 168 + BoxChromeHeight();
-    const CGFloat displayBoxH = 56 + BoxChromeHeight();
+    const CGFloat displayBoxH = 90 + BoxChromeHeight();
     const CGFloat controlsBoxH = 196 + BoxChromeHeight();
     const CGFloat extrasBoxH = 118 + BoxChromeHeight();
     const CGFloat aboutBoxH = 96 + BoxChromeHeight();
@@ -730,11 +731,20 @@ static std::string PopupKey(NSPopUpButton* popup) {
     _verboseCheck.controlSize = NSControlSizeSmall;
     [displayInner addSubview:_verboseCheck];
 
-    [self addText:@"F10 cycles window mode · F11 toggles fullscreen · Esc pauses"
+    _blurPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, 36, 118, kRowHeight) pullsDown:NO];
+    [_blurPopup addItemsWithTitles:@[@"Off", @"Low", @"Medium", @"High"]];
+    [_blurPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.motion_blur)];
+    _blurPopup.controlSize = NSControlSizeSmall;
+    _blurPopup.toolTip = @"Motion blur renders through single-sample targets, so MSAA is off while a level other than Off is selected.";
+    [displayInner addSubview:_blurPopup];
+    [self addText:@"Motion blur" font:LabelFont() color:[NSColor labelColor] toView:displayInner
+                x:12 y:40 width:88 lines:1];
+
+    [self addText:@"F10 cycles window mode · F11 toggles fullscreen · Esc pauses · Display changes apply on Play"
              font:[NSFont systemFontOfSize:11.0]
             color:[NSColor secondaryLabelColor]
            toView:displayInner
-                x:12 y:40 width:kContentWidth - 24 lines:1];
+                x:12 y:66 width:kContentWidth - 24 lines:1];
 
     // ---- Controls: primary + secondary key per action ----
     NSBox* controlsBox = [self addSection:@"Controls" toView:content
@@ -1170,7 +1180,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
     _cfg.apk_path = PathString(FromNSString(_apkField.stringValue));
     _cfg.window_mode = static_cast<WindowMode>(_modePopup.indexOfSelectedItem);
     _cfg.quality_preset = static_cast<QualityPreset>(_qualityPopup.indexOfSelectedItem);
-    _cfg.motion_blur = MotionBlurMode::Off; // withdrawn from v1.2; see the roadmap
+    _cfg.motion_blur = static_cast<MotionBlurMode>(_blurPopup.indexOfSelectedItem);
     _cfg.vsync = (_vsyncCheck.state == NSControlStateValueOn);
     _cfg.verbose_logs = (_verboseCheck.state == NSControlStateValueOn);
     _cfg.high_quality_preset = (_cfg.quality_preset == QualityPreset::Ultra);

@@ -263,8 +263,11 @@ All five suites are built by `build_mac.sh` and restore nothing from the network
 Point the fixture-dependent tests at a real install with
 `RR3_TEST_GAME_DIR="$HOME/Library/Application Support/Real Racing 3" ./test_elf_cpu`.
 
-Useful runtime flags for debugging: `--verbose`, `--dump-at-sec <n> <png>`,
-`--tap-at-sec` / `--key-at-sec` (scripted guest input), `--max-seconds`,
+Useful runtime flags for debugging: `--verbose`, `--dump-at-sec <n> <png>` (also writes
+`<name>_present.png` with what the window actually shows, and `--dump-backbuffer` dumps the
+window instead of the render target), `--tap-at-sec` / `--hold-at-sec` / `--key-at-sec`
+(scripted guest input; the hold variant keeps a touch down for N seconds, which is what
+actually drives the car in the race), `--max-seconds`,
 `RR3_LAUNCHER_LAYOUT_CHECK=1` (prints every launcher control and a layout problem count).
 
 ## FAQ
@@ -303,10 +306,25 @@ This macOS build is a fork of it — see *Credits* below. That project is unchan
 
 ## Roadmap
 
-* **Motion blur** — the quarter-resolution radial blur added in v1.2 does not render
-  correctly on the current macOS/ANGLE Metal stack, so it is disabled in this release:
-  there is no launcher control and `motion_blur` is forced off at startup. The code stays
-  in the tree and will return once it works.
+* **Motion blur** — replaced in the working tree (after v1.2.1) with a per-object
+  velocity-buffer blur: world-space scene draws are replayed into a half-resolution
+  target with the bridge's own shader using the current and previous frame's
+  model-view-projection matrices (about nine in ten in the test build; a draw with no
+  tracked position buffer keeps its sharp pixels), then a depth-aware gather smears the scene before the
+  HUD is drawn (HUD and cockpit stay sharp). Off/Low/Medium/High are selectable in the
+  launcher and via `motion_blur`/`--motion-blur`; the window title carries `MB:<level>`
+  whenever a level other than Off is active, and `MB:<level> (failed)` if the pass could
+  not be built, so the running game always shows what it is really doing.
+  The engine simulates at ~60 Hz while the display can present faster, so roughly every
+  other presented frame carries no new transform; those frames reuse the previous frame's
+  velocity, which keeps the smear continuous instead of pulsing to sharp. A genuinely
+  static scene (garage, menus, paused) drops the cached velocity after two frames and then
+  skips the pass entirely. The velocity target and the scale target are single-sample, so
+  enabling motion blur also disables MSAA.
+  Measured on the test machine (M-series, 1820x1024): High 113.8 average FPS / 60.0
+  1%-low versus Off 117.3 / 63.6 in a moving race — about 3% average frame rate, with the
+  half-resolution gather dominating the difference — and within noise (117.4 vs 117.3) at
+  the 120 FPS cap. Not yet part of a tagged release.
 
 ## Credits
 

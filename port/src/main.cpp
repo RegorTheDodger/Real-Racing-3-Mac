@@ -26,6 +26,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -182,7 +183,7 @@ KeyBindings BuildKeyBindings(const PcConfig& cfg) {
 }
 
 struct TimedDump { double sec = 0.0; std::string path; bool done = false; };
-struct TimedTap  { double sec = 0.0; float nx = 0.5f; float ny = 0.5f; int state = 0; };
+struct TimedTap  { double sec = 0.0; float nx = 0.5f; float ny = 0.5f; double hold = 0.08; int state = 0; };
 struct TimedKey  { double start_sec = 0.0; double end_sec = 0.0; SDL_Keycode key = SDLK_UNKNOWN; int state = 0; };
 
 } // namespace
@@ -259,6 +260,13 @@ int main(int argc, char** argv) {
             tt.nx = static_cast<float>(std::atof(argv[++i]));
             tt.ny = static_cast<float>(std::atof(argv[++i]));
             timed_taps.push_back(tt);
+        } else if (arg == "--hold-at-sec" && i + 4 < argc) {
+            TimedTap tt;
+            tt.sec = std::atof(argv[++i]);
+            tt.nx = static_cast<float>(std::atof(argv[++i]));
+            tt.ny = static_cast<float>(std::atof(argv[++i]));
+            tt.hold = std::max(0.0, std::atof(argv[++i]));
+            timed_taps.push_back(std::move(tt));
         } else if (arg == "--key-at-sec" && i + 3 < argc) {
             TimedKey tk;
             tk.start_sec = std::atof(argv[++i]);
@@ -428,13 +436,7 @@ int main(int argc, char** argv) {
     if (cli_has_verbose) cfg.verbose_logs = cli_verbose;
     if (cli_has_online) cfg.online_mode = cli_online;
     if (cli_has_quality) cfg.quality_preset = cli_quality;
-    // Motion blur is withdrawn from v1.2 (see the roadmap): the post-process does
-    // not render correctly on the current ANGLE/Metal stack, so ignore config and
-    // CLI requests until it is fixed.
-    if (cli_has_motion_blur && cli_motion_blur != MotionBlurMode::Off) {
-        std::fprintf(stderr, "[RR3] Motion blur is disabled in this release.\n");
-    }
-    cfg.motion_blur = MotionBlurMode::Off;
+    if (cli_has_motion_blur) cfg.motion_blur = cli_motion_blur;
     if (cli_render_scale > 0.0f) cfg.render_scale = std::clamp(cli_render_scale, 0.5f, 2.0f);
     if (cli_has_mode) cfg.window_mode = cli_mode;
     if (cli_width >= 0) cfg.width = cli_width;
@@ -1235,13 +1237,14 @@ int main(int argc, char** argv) {
             float tx = tt.nx * gles.RenderWidth();
             float ty = tt.ny * gles.RenderHeight();
             if (tt.state == 0 && elapsed_total >= tt.sec && fn_touch_begin) {
-                std::fprintf(stdout, "[RR3] Auto-tap DOWN at %.1fs (%.0f, %.0f)\n", elapsed_total, tx, ty);
+                std::fprintf(stdout, "[RR3] Auto-%s DOWN at %.1fs (%.0f, %.0f) hold=%.2fs\n",
+                             tt.hold > 0.1 ? "hold" : "tap", elapsed_total, tx, ty, tt.hold);
                 cpu.CallGuestTyped(fn_touch_begin, {
                     GuestCallArg::Ptr(env_ptr), GuestCallArg::Ptr(act),
                     GuestCallArg::I32(0), GuestCallArg::F32(tx), GuestCallArg::F32(ty)
                 });
                 tt.state = 1;
-            } else if (tt.state == 1 && elapsed_total >= tt.sec + 0.08 && fn_touch_end) {
+            } else if (tt.state == 1 && elapsed_total >= tt.sec + tt.hold && fn_touch_end) {
                 cpu.CallGuestTyped(fn_touch_end, {
                     GuestCallArg::Ptr(env_ptr), GuestCallArg::Ptr(act),
                     GuestCallArg::I32(0), GuestCallArg::F32(tx), GuestCallArg::F32(ty), GuestCallArg::I32(1)
@@ -1512,6 +1515,28 @@ int main(int argc, char** argv) {
                              static_cast<unsigned long long>(gles.DrawCallCount()),
                              p.c_str(), ok ? "OK" : "FAILED");
             }
+            // Also capture what the window will actually show. A render-target dump can be
+            // perfect while the present blit is broken (that is how a black window once
+            // shipped), so every dump writes a companion <name>_present.png.
+            if (!cli_dump_backbuffer && gles.HasPresentTarget()) {
+                std::vector<uint8_t> present;
+                int pw = 0, ph = 0;
+                if (gles.ReadPixelsRgba(present, pw, ph, true)) {
+                    // Insert before the extension of the file name only: a dot in a
+                    // directory must not turn into the "extension".
+                    std::string sidecar = p;
+                    const size_t slash = sidecar.find_last_of("/\\");
+                    const size_t dot = sidecar.find_last_of('.');
+                    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) {
+                        sidecar += "_present.png";
+                    } else {
+                        sidecar.insert(dot, "_present");
+                    }
+                    bool ok = SaveRgbaPng(sidecar, present.data(), pw, ph);
+                    std::fprintf(stdout, "[RR3] Present capture (%dx%d) -> %s (%s)\n",
+                                 pw, ph, sidecar.c_str(), ok ? "OK" : "FAILED");
+                }
+            }
         };
         for (const auto& [df, dp] : dump_frames) {
             if (df == frame && !dp.empty()) dump_now(dp);
@@ -1559,6 +1584,22 @@ int main(int argc, char** argv) {
                           WindowModeToString(active_mode),
                           fps, input.ConnectedGamepadCount(),
                           input.IsMouseSteeringActive() ? " | MouseSteer:ON (M/MidClick)" : "");
+            if (cfg.motion_blur != MotionBlurMode::Off) {
+                // Confirm at a glance that the level picked in the launcher reached the
+                // game, since the launcher gives no feedback once Play is pressed.
+                char mb[32];
+                const char* mode = MotionBlurToString(cfg.motion_blur);
+                std::snprintf(mb, sizeof(mb), " | MB:%c%s%s",
+                              static_cast<char>(std::toupper(static_cast<unsigned char>(mode[0]))),
+                              mode + 1, gles.BlurFailed() ? " (failed)" : "");
+                std::strncat(title, mb, sizeof(title) - std::strlen(title) - 1);
+            }
+            if (gles.PresentBlitFailed()) {
+                // The launcher spawns the game without a console, so put a present-path
+                // failure where the user can actually see it.
+                const size_t used = std::strlen(title);
+                if (used + 17 < sizeof(title)) std::strcpy(title + used, " | PRESENT ERROR");
+            }
             SDL_SetWindowTitle(win, title);
             if (IsVerboseLogging()) {
                 std::fprintf(stdout, "[RR3] t=%.1fs frame=%d fps=%.1f drawCalls=%llu\n",
