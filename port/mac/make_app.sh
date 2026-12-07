@@ -25,9 +25,8 @@ VERSION=$(sed -n 's/.*kPortVersion = "\([^"]*\)".*/\1/p' "$HERE/src/config.h")
 [ -n "$VERSION" ] || VERSION=0.0.0
 
 [ -x "$BUILD/rr3_pc" ] || { echo "missing $BUILD/rr3_pc (run build_mac.sh first)" >&2; exit 1; }
-ICON_SRC="$HERE/run/icon/rr3_icon_online.png"
-[ -f "$ICON_SRC" ] || ICON_SRC="$HERE/assets/rr3_icon_mac.png"
-[ -f "$ICON_SRC" ] || { echo "missing icon (run/icon/rr3_icon_online.png or assets/rr3_icon_mac.png)" >&2; exit 1; }
+ICON_SRC="$HERE/assets/rr3_icon_mac.png"
+[ -f "$ICON_SRC" ] || { echo "missing icon: assets/rr3_icon_mac.png" >&2; exit 1; }
 
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
@@ -70,6 +69,10 @@ cp "$BUILD/rr3_pc" "$BUNDLE/Contents/MacOS/rr3_pc.real"
 cp "$HERE/third_party/angle-macos/lib/libEGL.dylib" "$BUNDLE/Contents/MacOS/angle/"
 cp "$HERE/third_party/angle-macos/lib/libGLESv2.dylib" "$BUNDLE/Contents/MacOS/angle/"
 cp "$STAGE/AppIcon.icns" "$BUNDLE/Contents/Resources/AppIcon.icns"
+cp "$HERE/assets/launcher_bg.jpg" "$BUNDLE/Contents/Resources/launcher_bg.jpg"
+cp "$HERE/assets/launcher_bg_blur.jpg" "$BUNDLE/Contents/Resources/launcher_bg_blur.jpg"
+cp "$HERE/assets/launcher_hero.jpg" "$BUNDLE/Contents/Resources/launcher_hero.jpg"
+cp "$HERE/assets/launcher_icon.png" "$BUNDLE/Contents/Resources/launcher_icon.png"
 
 if [ "$MODE" = portable ]; then
     cp "$HERE/mac/rr3_pc_portable.ini" "$BUNDLE/Contents/Resources/rr3_pc_portable.ini"

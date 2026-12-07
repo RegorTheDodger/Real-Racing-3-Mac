@@ -33,6 +33,19 @@ endif()
 set(RR3_PORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 set(RR3_TP "${RR3_PORT_DIR}/third_party")
 
+# Launcher key art. It sits next to the dev binaries and inside the app bundle
+# (mac/make_app.sh copies it into Contents/Resources).
+configure_file("${RR3_PORT_DIR}/assets/launcher_bg.jpg"
+               "${CMAKE_BINARY_DIR}/launcher_bg.jpg" COPYONLY)
+configure_file("${RR3_PORT_DIR}/assets/launcher_bg_blur.jpg"
+               "${CMAKE_BINARY_DIR}/launcher_bg_blur.jpg" COPYONLY)
+configure_file("${RR3_PORT_DIR}/assets/launcher_hero.jpg"
+               "${CMAKE_BINARY_DIR}/launcher_hero.jpg" COPYONLY)
+configure_file("${RR3_PORT_DIR}/assets/rr3_icon_mac.png"
+               "${CMAKE_BINARY_DIR}/rr3_icon_mac.png" COPYONLY)
+configure_file("${RR3_PORT_DIR}/assets/launcher_icon.png"
+               "${CMAKE_BINARY_DIR}/launcher_icon.png" COPYONLY)
+
 find_package(ZLIB REQUIRED)
 
 # SDL2: prefer the CMake package that Homebrew's sdl2/sdl2-compat installs and

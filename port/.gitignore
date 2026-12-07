@@ -12,3 +12,4 @@ userdata/
 *.log
 *.png
 !assets/rr3_icon.png
+!assets/launcher_icon.png

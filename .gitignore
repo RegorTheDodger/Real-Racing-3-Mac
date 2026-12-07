@@ -22,5 +22,6 @@ dist/
 *.bak
 *.png
 !port/assets/rr3_icon.png
+!port/assets/launcher_icon.png
 *.zip
 .DS_Store
