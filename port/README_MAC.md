@@ -297,7 +297,7 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
   profiles sit next to the config file (`--config` parent, or `RR3_PORT_BASE_DIR`).
 * The binary is a plain executable. `./mac/make_app.sh --portable <dir>` wraps it in a
   `Real Racing 3.app` (icon, ANGLE dylibs, launcher script) suitable for shipping in the
-  v1.3 `.dmg`; the bundled launcher keeps its config in
+  v1.4 `.dmg`; the bundled launcher keeps its config in
   `~/Library/Application Support/Real Racing 3`. `./mac/make_app.sh` with no arguments
   installs a dev-tuned copy into `/Applications` that reuses `run/rr3_pc.ini`. The bundle
   is ad-hoc signed, not notarized.

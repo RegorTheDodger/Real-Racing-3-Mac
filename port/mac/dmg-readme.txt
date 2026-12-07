@@ -3,8 +3,15 @@ Real Racing 3 — Apple Silicon macOS port (v@VERSION@)
 
 WHAT'S NEW IN v@VERSION@
 -----------------------
-This build syncs with PythonnXD's PC port through upstream v1.4.0 and credits the
-original author in the launcher's About panel.
+This build adds the blue RR3 launcher treatment and the new Mac Port icon, and
+syncs with PythonnXD's PC port through upstream v1.5.0.
+
+* The launcher now uses RR3 blue for its section markers, header “3”, Play button
+  and artwork frame. Play is blue; Quit is the same 140×30 size and red; the
+  landscape two-column layout and blue-tinted backdrop stay readable over the
+  key art.
+* The new Mac Port icon is the launcher header, the Dock/app icon, the README
+  image, the Discord large image and the Windows .ico. The old icon is gone.
 
 * Game version profiles (New... / Open / Delete): each profile keeps its own
   extracted libraries, APK, data folder and saves, so several RR3 builds can live
@@ -42,13 +49,14 @@ original author in the launcher's About panel.
 
      ./check_rr3_data.sh <your.apk> <your data .zip or com.ea.games.r3_row folder>
 
-3. Press LAUNCH. The launcher stays open while the game runs; use **Quit Game** in
+3. Press Play. The launcher stays open while the game runs; use **Quit Game** in
    the footer to stop it, and the launcher comes back when the game exits.
 
    The launcher also handles game version profiles, dual key bindings, mouse and
-   gamepad tuning, Discord Rich Presence and save import/export. Motion blur is temporarily
-   disabled in this release (see the roadmap in the README). It checks GitHub for a newer DMG at startup and offers
-   a download link; set auto_check_updates=false in the config to silence that.
+   gamepad tuning, Discord Rich Presence and save import/export. Motion blur is
+   available in the launcher (Off / Low / Medium / High). It checks GitHub for a
+   newer DMG at startup and offers a download link; set auto_check_updates=false
+   in the config to silence that.
 
 Project Resurrection's data pack ships an UNLOCKED save that the game copies in on
 first launch, so every series, car and upgrade is there from the start. Deleting

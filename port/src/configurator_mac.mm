@@ -1269,10 +1269,6 @@ static std::string PopupKey(NSPopUpButton* popup) {
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.54]
            toView:footer x:kMargin y:19 width:300 lines:1];
-    [self addText:@"PythonnXD v1.5.0 graphics update included"
-             font:[NSFont systemFontOfSize:10.5]
-            color:[NSColor colorWithWhite:1.0 alpha:0.38]
-           toView:footer x:342 y:19 width:380 lines:1];
 
     NSButton* quit = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitTapped:)];
     quit.frame = NSMakeRect(1030, 11, 140, 30);

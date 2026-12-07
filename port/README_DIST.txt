@@ -1,4 +1,4 @@
-Real Racing 3 — Apple Silicon macOS port, v1.3
+Real Racing 3 — Apple Silicon macOS port, v1.4
 =============================================
 
 Shared runtime synced with PythonnXD's Real Racing 3 PC Port v1.5.0.
@@ -6,11 +6,17 @@ Shared runtime synced with PythonnXD's Real Racing 3 PC Port v1.5.0.
 This macOS port is built on PythonnXD's Real Racing 3 PC port:
   https://github.com/PythonnXD/Real-Racing-3-PC-Port
 
-v1.3 brings the macOS build up to date with every upstream release through v1.5.0
-(the Graphic Update), plus the macOS motion-blur pass.
+v1.4 adds the blue RR3 launcher treatment and the new Mac Port icon. It also carries
+every upstream release through v1.5.0 (the Graphic Update), plus the macOS motion-blur pass.
 
-WHAT'S NEW IN 1.3
+WHAT'S NEW IN 1.4
 -----------------
+* Blue launcher accent sampled from the new icon: section markers, the header “3”,
+  the Play button and the artwork frame. Play is blue; Quit is the same 140×30 size
+  and red. The landscape two-column layout and blue-tinted backdrop are unchanged
+  in structure, so every existing control stays where it was.
+* New Mac Port icon in the launcher header and Dock/app bundle, and in the README,
+  Discord large image and Windows .ico. The old icon is gone from this tree.
 * The launcher stays open while you play. Play starts the game in its own process
   and the footer's Quit Game button stops it; the launcher returns when the game
   exits, ready to play again or change settings.
@@ -135,8 +141,8 @@ NOTES
 -----
 Motion blur shipped in v1.3 as a per-object velocity-buffer pass. Enabling it
 turns MSAA off, because the velocity and scale targets are single-sample. The
-v1.5.0 post-processing options are read from rr3_pc.ini on macOS; the AppKit
-launcher does not have a Post-processing tab yet.
+v1.5.0 post-processing options are available in the launcher's Post-processing
+section; wheel axis indices remain config/command-line-only on macOS.
 
 CREDITS
 -------

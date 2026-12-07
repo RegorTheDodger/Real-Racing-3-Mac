@@ -17,9 +17,22 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
 
-## What's new in v1.3
+## What's new in v1.4
 
-### Motion blur
+### Blue launcher and new icon
+
+The macOS launcher now wears RR3's blue: the section markers, the header's “3”, the
+**Play** button and the artwork frame use the blue sampled from the new app icon. **Quit**
+is now the same 140×30 size as Play and is red, so stopping the port is as easy to hit as
+starting it. The blue-tinted blurred backdrop keeps the key art readable behind the
+landscape two-column layout.
+
+The new **Mac Port** artwork is used for the launcher header, the macOS app icon, the
+README, the Discord large image and the Windows `.ico`; the old icon is gone from this
+tree. The app icon is generated from `port/assets/rr3_icon_mac.png`, with a small
+`launcher_icon.png` for the in-window header.
+
+### Motion blur (from v1.3)
 
 A per-object **velocity-buffer motion blur** replaces the quarter-resolution radial
 post-process that was withdrawn from v1.2. World-space scene draws (about nine in ten in
@@ -122,7 +135,7 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.3.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.4.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** — the **Get game files…** button has both download links, and the port
@@ -131,7 +144,7 @@ link to play it.
      active version profile,
    * your **`com.ea.games.r3_row`** folder (the one containing `files/.depot`).
 4. Optionally press **New…** first to give this build its own profile (saves + libraries), then
-   pick your display, graphics and control settings and hit **LAUNCH**.
+   pick your display, graphics and control settings and hit **Play**.
 
 Your APK and data folder are only read. Saves, extracted libraries and settings all live in
 `~/Library/Application Support/Real Racing 3`, so nothing writes inside the app bundle.
