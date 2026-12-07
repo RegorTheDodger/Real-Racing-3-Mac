@@ -293,9 +293,9 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
   AppKit window: version profiles (`versions/<name>/` with per-profile userdata,
   libraries, APK and data folder), dual key bindings, mouse steering, gamepad deadzone/
   sensitivity/rumble, clear-data, post-processing, Discord Rich Presence and the
-  About/credits panel. On
-  macOS Discord IPC is a UNIX socket under `$TMPDIR` instead of a named pipe. Version
-  profiles sit next to the config file (`--config` parent, or `RR3_PORT_BASE_DIR`).
+  About/credits panel. On macOS Discord IPC is a UNIX socket under `$TMPDIR` instead
+  of a named pipe. Version profiles sit next to the config file (`--config` parent,
+  or `RR3_PORT_BASE_DIR`).
 * The binary is a plain executable. `./mac/make_app.sh --portable <dir>` wraps it in a
   `Real Racing 3.app` (icon, ANGLE dylibs, launcher script) suitable for shipping in the
   v1.4 `.dmg`; the bundled launcher keeps its config in
