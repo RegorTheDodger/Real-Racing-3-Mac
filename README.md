@@ -17,33 +17,62 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
 
-## What's new in v1.2.1
+## What's new in v1.3
 
-This release catches the macOS port up with **every upstream release since v1.1**, through
-**[PythonnXD's v1.4.0](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases)**. The
-runtime, launcher features and file layout now match the Windows port:
+### Motion blur
 
-* **The launcher stays open while you play** — Play starts the game in its own
-  process, so the launcher remains available with a **Quit Game** button; when the game
-  exits, the launcher comes back so you can change settings or play again.
-* **Fixed the blank launcher window**: the footer's background fill was covering the
-  whole content area. The launcher now draws every section and scrolls under the fixed
-  Play/Quit bar.
-* **Game version profiles** — keep RR3 7.6.0, Project Resurrection and older builds side by
-  side. Each profile gets its own extracted libraries, APK path, data folder and saves under
-  `versions/<name>/`; the launcher has **New… / Open / Delete** and a profile dropdown.
-* **Secondary key bindings** — every action can have two keys, plus a **Clear data…** button
-  that removes saves and extracted libraries without touching your APK or data pack.
-* **Mouse and gamepad controls** — mouse steering with sensitivity and wheel scrolling,
-  gamepad deadzone, sensitivity, rumble toggle and strength, all saved in the config.
-* **Discord Rich Presence** — shows the current mode and version in Discord. On macOS it uses
-  the Discord IPC socket in `$TMPDIR`, so the desktop app must be running.
-* **Graphics** — adjustable draw distance, text outlines, GPU-pack aware renderer defaults
-  (Adreno/Mali/Xclipse/PowerVR are detected automatically).
-* **Compatibility** — APK autodetection (including Project Resurrection builds), the 7.6.0
-  layout, the upstream updater/version checks, and a clearer setup/status panel.
-* **Credits** — the launcher's About section links to the original project, its releases and
-  the author's donation page. None of this would exist without PythonnXD's work.
+A per-object **velocity-buffer motion blur** replaces the quarter-resolution radial
+post-process that was withdrawn from v1.2. World-space scene draws (about nine in ten in
+the test build; a draw with no tracked position buffer keeps its sharp pixels) are replayed
+into a half-resolution target with the bridge's own shader, using the current and the
+previous frame's model-view-projection matrix for the same mesh, so static geometry blurs
+with the camera and moving cars blur relative to it. A depth-aware gather smears the scene
+and composites it back before the HUD is drawn, so the HUD and cockpit stay sharp.
+
+Off/Low/Medium/High are selectable in the launcher and via `motion_blur`/`--motion-blur`,
+with 1.10/0.030, 2.00/0.060 and 3.20/0.095 shutter/UV-clamp and 32 per-pixel-jittered
+gather taps. The window title carries `MB:<level>` whenever a level other than Off is
+active, and `MB:<level> (failed)` if the pass could not be built, so the running game
+always shows what it is really doing.
+
+The engine simulates at ~60 Hz while the display can present faster, so roughly every other
+presented frame carries no new transform; those frames reuse the previous frame's velocity,
+which keeps the smear continuous instead of pulsing to sharp. A genuinely static scene
+(garage, menus, paused) drops the cached velocity after two frames and then skips the pass
+entirely. The velocity and scale targets are single-sample, so enabling motion blur also
+disables MSAA.
+
+Measured on the test machine (M-series, 1820x1024): High 113.8 average FPS / 60.0 1%-low
+versus Off 117.3 / 63.6 in a moving race — about 3% average frame rate, with the
+half-resolution gather dominating the difference — and within noise (117.4 vs 117.3) at the
+120 FPS cap.
+
+### Upstream: PythonnXD's v1.3.0 release
+
+Everything in **[PythonnXD's v1.3.0 release](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases)**
+is in this build — the commits came in with the last upstream sync, and this release makes
+them part of the macOS release line:
+
+* **Menu cards no longer shrink when the resolution changes** — the 3D scene stays at 1.0
+  scale, so the cards keep their size.
+* **The render resolution is gone from the title.**
+* **Discord Rich Presence** shows the current mode and version. On macOS it uses the
+  Discord IPC socket under `$TMPDIR`, so the desktop app must be running.
+* **Higher draw distance on High and Ultra.**
+* **White pixelated text and decal outlines.**
+* **Web links open in your browser** — the game's links go through the host, which on macOS
+  runs `/usr/bin/open` instead of the Windows shell call.
+* **Real Racing 3 v7.6.0 support**, including the legacy `GlyphVector`/metrics path and the
+  bionic shims it needs.
+* **Project Resurrection APK detection** that no longer depends on the APK's version
+  string.
+* **Clear data…** in the launcher, which removes saves and extracted libraries without
+  touching your APK or data pack.
+
+None of this would exist without PythonnXD's work: the ELF loader, Dynarmic guest runtime
+and the JNI/GLES/bionic/input shims are his. Star the
+[original project](https://github.com/PythonnXD/Real-Racing-3-PC-Port) and consider
+[supporting him](https://buymeacoffee.com/paithon_xd).
 
 > [!NOTE]
 > Upstream v1.4.0 added **ARMv7 (armeabi-v7a)** game support. That path is present in the
@@ -63,7 +92,7 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.2.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.3.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** — the **Get game files…** button has both download links, and the port
@@ -303,28 +332,6 @@ Yes, anywhere. Settings and extracted libraries stay in
 
 **Where does the Windows port live?**
 This macOS build is a fork of it — see *Credits* below. That project is unchanged by this one.
-
-## Roadmap
-
-* **Motion blur** — replaced in the working tree (after v1.2.1) with a per-object
-  velocity-buffer blur: world-space scene draws are replayed into a half-resolution
-  target with the bridge's own shader using the current and previous frame's
-  model-view-projection matrices (about nine in ten in the test build; a draw with no
-  tracked position buffer keeps its sharp pixels), then a depth-aware gather smears the scene before the
-  HUD is drawn (HUD and cockpit stay sharp). Off/Low/Medium/High are selectable in the
-  launcher and via `motion_blur`/`--motion-blur`; the window title carries `MB:<level>`
-  whenever a level other than Off is active, and `MB:<level> (failed)` if the pass could
-  not be built, so the running game always shows what it is really doing.
-  The engine simulates at ~60 Hz while the display can present faster, so roughly every
-  other presented frame carries no new transform; those frames reuse the previous frame's
-  velocity, which keeps the smear continuous instead of pulsing to sharp. A genuinely
-  static scene (garage, menus, paused) drops the cached velocity after two frames and then
-  skips the pass entirely. The velocity target and the scale target are single-sample, so
-  enabling motion blur also disables MSAA.
-  Measured on the test machine (M-series, 1820x1024): High 113.8 average FPS / 60.0
-  1%-low versus Off 117.3 / 63.6 in a moving race — about 3% average frame rate, with the
-  half-resolution gather dominating the difference — and within noise (117.4 vs 117.3) at
-  the 120 FPS cap. Not yet part of a tagged release.
 
 ## Credits
 
