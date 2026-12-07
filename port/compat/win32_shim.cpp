@@ -3,17 +3,21 @@
 //
 // Everything here is host-side plumbing: guest code still runs through Dynarmic
 // and the existing bionic shim unchanged.
+#include <dirent.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
+#include <malloc/malloc.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -365,7 +369,187 @@ void* _aligned_malloc(size_t size, size_t alignment) {
     if (posix_memalign(&p, alignment < sizeof(void*) ? sizeof(void*) : alignment, size) != 0) return nullptr;
     return p;
 }
+
+void* _aligned_realloc(void* ptr, size_t size, size_t alignment) {
+    if (!ptr) return _aligned_malloc(size, alignment);
+    if (size == 0) {
+        _aligned_free(ptr);
+        return nullptr;
+    }
+    void* fresh = _aligned_malloc(size, alignment);
+    if (!fresh) return nullptr;
+    std::memcpy(fresh, ptr, std::min(size, malloc_size(ptr)));
+    _aligned_free(ptr);
+    return fresh;
+}
 void _aligned_free(void* ptr) { free(ptr); }
+
+int _wcsicmp(const char* a, const char* b) { return strcasecmp(a ? a : "", b ? b : ""); }
+
+namespace {
+// Win32 paths use backslashes; the POSIX filesystem wants forward slashes.
+std::string WidePathToUtf8Local(const WCHAR* p) {
+    std::string s = WideToUtf8Local(p);
+    std::replace(s.begin(), s.end(), '\\', '/');
+    return s;
+}
+}  // namespace
+
+BOOL MoveFileExW(const WCHAR* from, const WCHAR* to, DWORD) {
+    if (!from || !to) return FALSE;
+    return ::rename(WidePathToUtf8Local(from).c_str(), WidePathToUtf8Local(to).c_str()) == 0 ? TRUE : FALSE;
+}
+
+BOOL MoveFileExW(const char* from, const char* to, DWORD) {
+    if (!from || !to) return FALSE;
+    return ::rename(from, to) == 0 ? TRUE : FALSE;
+}
+
+// ---------------------------------------------------------------------------
+// Win32 file enumeration (v1.5.0 indexed VFS)
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr uint64_t kFileTimeEpochDiff = 11644473600000000ULL;  // 100ns units
+
+void FillFileTime(time_t secs, FILETIME* ft) {
+    if (!ft) return;
+    const uint64_t ticks =
+        secs <= 0 ? 0 : (static_cast<uint64_t>(secs) + kFileTimeEpochDiff / 10000000ULL) * 10000000ULL;
+    ft->dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFFFFFFu);
+    ft->dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+}
+
+void FillFileTimesFromStat(const struct stat& st, FILETIME* created, FILETIME* accessed, FILETIME* written) {
+    FillFileTime(st.st_birthtimespec.tv_sec, created);
+    FillFileTime(st.st_atimespec.tv_sec, accessed);
+    FillFileTime(st.st_mtimespec.tv_sec, written);
+}
+
+void FillFileSizes(uint64_t size, DWORD* high, DWORD* low) {
+    *high = static_cast<DWORD>(size >> 32);
+    *low = static_cast<DWORD>(size & 0xFFFFFFFFu);
+}
+
+bool WildcardMatchCi(const char* pat, const char* name) {
+    while (*pat) {
+        if (*pat == '*') {
+            while (*pat == '*') ++pat;
+            if (!*pat) return true;
+            for (; *name; ++name) {
+                if (WildcardMatchCi(pat, name)) return true;
+            }
+            return false;
+        }
+        if (*pat == '?') {
+            if (!*name) return false;
+            ++pat;
+            ++name;
+            continue;
+        }
+        if (std::tolower(static_cast<unsigned char>(*pat)) !=
+            std::tolower(static_cast<unsigned char>(*name))) {
+            return false;
+        }
+        ++pat;
+        ++name;
+    }
+    return *name == '\0';
+}
+
+void FillFindData(const char* name, const struct stat& st, WIN32_FIND_DATAW* fd) {
+    if (!fd) return;
+    std::memset(fd, 0, sizeof(*fd));
+    fd->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    FillFileSizes(S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size), &fd->nFileSizeHigh,
+                  &fd->nFileSizeLow);
+    FillFileTimesFromStat(st, &fd->ftCreationTime, &fd->ftLastAccessTime, &fd->ftLastWriteTime);
+    const std::wstring w = Utf8ToWideLocal(name);
+    const size_t n = std::min<size_t>(w.size(), std::size(fd->cFileName) - 1);
+    std::wmemcpy(fd->cFileName, w.c_str(), n);
+    fd->cFileName[n] = L'\0';
+}
+
+struct FindState {
+    DIR* dir = nullptr;
+    std::string dir_path;
+    std::string pattern;
+};
+
+bool AdvanceFind(FindState* fs, WIN32_FIND_DATAW* out) {
+    if (!fs || !fs->dir) return false;
+    while (dirent* ent = readdir(fs->dir)) {
+        if (std::strcmp(ent->d_name, ".") == 0 || std::strcmp(ent->d_name, "..") == 0) continue;
+        if (!WildcardMatchCi(fs->pattern.c_str(), ent->d_name)) continue;
+        struct stat st {};
+        const std::string full = fs->dir_path + "/" + ent->d_name;
+        if (::stat(full.c_str(), &st) != 0) continue;
+        FillFindData(ent->d_name, st, out);
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+HANDLE FindFirstFileExW(const WCHAR* lpFileName, int, WIN32_FIND_DATAW* lpFindFileData, int, void*, DWORD) {
+    if (!lpFileName || !lpFindFileData) return INVALID_HANDLE_VALUE;
+    const std::string path = WidePathToUtf8Local(lpFileName);
+    const size_t sep = path.find_last_of("/\\");
+    const std::string dir = sep == std::string::npos ? "." : (sep == 0 ? "/" : path.substr(0, sep));
+    const std::string pat = sep == std::string::npos ? path : path.substr(sep + 1);
+    DIR* d = opendir(dir.c_str());
+    if (!d) return INVALID_HANDLE_VALUE;
+    auto* fs = new FindState{d, dir, pat.empty() ? "*" : pat};
+    if (!AdvanceFind(fs, lpFindFileData)) {
+        closedir(fs->dir);
+        delete fs;
+        return INVALID_HANDLE_VALUE;
+    }
+    return fs;
+}
+
+BOOL FindNextFileW(HANDLE hFindFile, WIN32_FIND_DATAW* lpFindFileData) {
+    if (!hFindFile || hFindFile == INVALID_HANDLE_VALUE || !lpFindFileData) return FALSE;
+    return AdvanceFind(static_cast<FindState*>(hFindFile), lpFindFileData) ? TRUE : FALSE;
+}
+
+BOOL FindClose(HANDLE hFindFile) {
+    if (!hFindFile || hFindFile == INVALID_HANDLE_VALUE) return FALSE;
+    auto* fs = static_cast<FindState*>(hFindFile);
+    if (fs->dir) closedir(fs->dir);
+    delete fs;
+    return TRUE;
+}
+
+BOOL GetFileAttributesExW(const WCHAR* lpFileName, int, WIN32_FILE_ATTRIBUTE_DATA* lpFileInformation) {
+    if (!lpFileName || !lpFileInformation) return FALSE;
+    struct stat st {};
+    if (::stat(WidePathToUtf8Local(lpFileName).c_str(), &st) != 0) return FALSE;
+    std::memset(lpFileInformation, 0, sizeof(*lpFileInformation));
+    lpFileInformation->dwFileAttributes =
+        S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    FillFileSizes(S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size),
+                  &lpFileInformation->nFileSizeHigh, &lpFileInformation->nFileSizeLow);
+    FillFileTimesFromStat(st, &lpFileInformation->ftCreationTime, &lpFileInformation->ftLastAccessTime,
+                          &lpFileInformation->ftLastWriteTime);
+    return TRUE;
+}
+
+void GetLocalTime(SYSTEMTIME* out) {
+    if (!out) return;
+    const time_t now = std::time(nullptr);
+    struct tm tmv {};
+    localtime_r(&now, &tmv);
+    out->wYear = static_cast<WORD>(tmv.tm_year + 1900);
+    out->wMonth = static_cast<WORD>(tmv.tm_mon + 1);
+    out->wDayOfWeek = static_cast<WORD>(tmv.tm_wday);
+    out->wDay = static_cast<WORD>(tmv.tm_mday);
+    out->wHour = static_cast<WORD>(tmv.tm_hour);
+    out->wMinute = static_cast<WORD>(tmv.tm_min);
+    out->wSecond = static_cast<WORD>(tmv.tm_sec);
+    out->wMilliseconds = 0;
+}
 
 int _wopen(const wchar_t* path, int oflag, int pmode) {
     return ::open(WideToUtf8Local(path).c_str(), oflag, pmode);

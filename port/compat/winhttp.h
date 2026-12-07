@@ -41,6 +41,7 @@ using HINTERNET = void*;
 #define WINHTTP_OPTION_SECURITY_FLAGS 31
 #define WINHTTP_OPTION_SECURE_PROTOCOLS 84
 
+#define WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP 1
 #define WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS 2
 
 #define WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 0x00000800
@@ -68,6 +69,9 @@ struct URL_COMPONENTS {
     LPWSTR lpszExtraInfo;
     DWORD dwExtraInfoLength;
 };
+
+// Upstream v1.5.0 spells the struct with the W suffix; keep one definition.
+using URL_COMPONENTSW = URL_COMPONENTS;
 
 HINTERNET WinHttpOpen(const WCHAR* pszAgentW, DWORD dwAccessType, const WCHAR* pszProxyW,
                       const WCHAR* pszProxyBypassW, DWORD dwFlags);

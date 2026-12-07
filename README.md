@@ -69,6 +69,36 @@ them part of the macOS release line:
 * **Clear data…** in the launcher, which removes saves and extracted libraries without
   touching your APK or data pack.
 
+### Upstream: PythonnXD's v1.5.0 Graphic Update
+
+The shared runtime also carries **[PythonnXD's v1.5.0 release](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases/tag/v1.5.0)** (6 Dec):
+
+* **Post-processing** — hardware MSAA (2×/4×/8×), FXAA/SMAA, scaling filters (Bilinear,
+  Bicubic, Lanczos, FSR 1.0, Nearest), CAS/RCAS sharpening, gamma, contrast, vibrance, and
+  ACES/Filmic tonemapping.
+* **GPU texture upscaler** — Sharpen 1×, 2× Crisp, 2× Smooth and 2× xBR, skipping normal maps
+  and avoiding halos on transparent edges.
+* **Graphics resource estimate** and a race camera FOV slider (70–150).
+* **Hotkeys** — F3 FPS overlay, F4 input bar, F9 race HUD, F12 screenshot.
+* **Controls** — steering-wheel axis mapping (deadzone, linearity, pedal invert, combined
+  pedals), remappable gamepad buttons, secondary keyboard bindings, smooth pedals and
+  steering ramp/return tuning.
+* **Faster startup and track loading** from quicker ATC texture decoding, shader caching and
+  indexed VFS lookups.
+* **Saves and diagnostics** — automatic save backups with restore, track/race status in
+  Discord Rich Presence, and crash reports with minidumps. Online mode stays off until you
+  turn it on.
+* Bug fixes across GLES, JNI, OpenSL audio, online HTTP, Dynarmic/bionic, UTF-8 paths,
+  keybinds, the updater, version profiles and save tools.
+
+> [!NOTE]
+> Upstream exposes the new options in a Windows Post-processing tab. The macOS AppKit
+> launcher now has a matching **Post-processing** section (anti-aliasing, MSAA, upscaler,
+> texture upscale, tonemap, FOV, sharpening, gamma, contrast, vibrance), and every key is
+> also editable in `rr3_pc.ini` or on the command line. Steering-wheel axis indices remain
+> config/CLI-only on macOS. The Windows-only minidump writer is replaced by the text crash
+> report on macOS, and MSAA is force-disabled while motion blur is active.
+
 None of this would exist without PythonnXD's work: the ELF loader, Dynarmic guest runtime
 and the JNI/GLES/bionic/input shims are his. Star the
 [original project](https://github.com/PythonnXD/Real-Racing-3-PC-Port) and consider

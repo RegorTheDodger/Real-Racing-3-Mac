@@ -357,6 +357,13 @@ BOOL WinHttpCrackUrl(const WCHAR* pwszUrl, DWORD, DWORD, URL_COMPONENTS* uc) {
         path = path.substr(0, q);
     }
 
+    // WinHTTP reports zero-length absent components; the caller pre-fills these
+    // fields with buffer capacities and treats non-zero as "credentials present".
+    uc->dwUserNameLength = 0;
+    uc->dwPasswordLength = 0;
+    if (uc->lpszUserName) uc->lpszUserName[0] = L'\0';
+    if (uc->lpszPassword) uc->lpszPassword[0] = L'\0';
+
     if (uc->lpszHostName) CopyWide(host, uc->lpszHostName, &uc->dwHostNameLength);
     if (uc->lpszUrlPath) CopyWide(path, uc->lpszUrlPath, &uc->dwUrlPathLength);
     if (uc->lpszExtraInfo) CopyWide(extra, uc->lpszExtraInfo, &uc->dwExtraInfoLength);

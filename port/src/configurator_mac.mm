@@ -212,6 +212,16 @@ static std::string PopupKey(NSPopUpButton* popup) {
     NSPopUpButton* _blurPopup;
     NSButton* _vsyncCheck;
     NSButton* _verboseCheck;
+    NSPopUpButton* _aaPopup;
+    NSPopUpButton* _msaaPopup;
+    NSPopUpButton* _scalingPopup;
+    NSPopUpButton* _upscalePopup;
+    NSPopUpButton* _tonemapPopup;
+    NSSlider* _fovSlider;
+    NSSlider* _sharpenSlider;
+    NSSlider* _gammaSlider;
+    NSSlider* _contrastSlider;
+    NSSlider* _vibranceSlider;
     NSPopUpButton* _versionPopup;
     NSMutableArray<NSString*>* _versionIds;
     NSMutableArray<NSPopUpButton*>* _keyPriPopups;
@@ -530,6 +540,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
     // Rows plus whatever NSBox spends on its title/insets (measured, not guessed).
     const CGFloat dataBoxH = 168 + BoxChromeHeight();
     const CGFloat displayBoxH = 90 + BoxChromeHeight();
+    const CGFloat postBoxH = 122 + BoxChromeHeight();
     const CGFloat controlsBoxH = 196 + BoxChromeHeight();
     const CGFloat extrasBoxH = 118 + BoxChromeHeight();
     const CGFloat aboutBoxH = 96 + BoxChromeHeight();
@@ -546,6 +557,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
     y += dataBoxH + kSectionGap;
     const CGFloat displayY = y;
     y += displayBoxH + kSectionGap;
+    const CGFloat postY = y;
+    y += postBoxH + kSectionGap;
     const CGFloat controlsY = y;
     y += controlsBoxH + kSectionGap;
     const CGFloat extrasY = y;
@@ -745,6 +758,97 @@ static std::string PopupKey(NSPopUpButton* popup) {
             color:[NSColor secondaryLabelColor]
            toView:displayInner
                 x:12 y:66 width:kContentWidth - 24 lines:1];
+
+    // ---- Post-processing (upstream v1.5.0 graphics pipeline) ----
+    NSBox* postBox = [self addSection:@"Post-processing" toView:content
+                                     x:kMargin y:postY width:kContentWidth height:postBoxH];
+    NSView* postInner = [self innerViewOf:postBox];
+    [_layoutRoots addObject:postInner];
+
+    _aaPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, 4, 108, kRowHeight) pullsDown:NO];
+    [_aaPopup addItemsWithTitles:@[@"Off", @"FXAA", @"SMAA"]];
+    [_aaPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.aa_mode)];
+    _aaPopup.controlSize = NSControlSizeSmall;
+    _aaPopup.toolTip = @"Post-process anti-aliasing. FXAA is cheapest; SMAA keeps 1px UI text sharp at higher cost.";
+    [postInner addSubview:_aaPopup];
+    [self addText:@"Anti-aliasing" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:12 y:8 width:88 lines:1];
+
+    _msaaPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(268, 4, 78, kRowHeight) pullsDown:NO];
+    [_msaaPopup addItemsWithTitles:@[@"Off", @"2x", @"4x", @"8x"]];
+    const int msaa_values[] = {0, 2, 4, 8};
+    NSInteger msaa_idx = 0;
+    for (NSInteger i = 0; i < 4; ++i) {
+        if (_cfg.msaa_samples == msaa_values[i]) msaa_idx = i;
+    }
+    [_msaaPopup selectItemAtIndex:msaa_idx];
+    _msaaPopup.controlSize = NSControlSizeSmall;
+    _msaaPopup.toolTip = @"Hardware MSAA. Disabled while motion blur is on because velocity replay needs a single-sample target.";
+    [postInner addSubview:_msaaPopup];
+    [self addText:@"MSAA" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:222 y:8 width:42 lines:1];
+
+    _tonemapPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(430, 4, 108, kRowHeight) pullsDown:NO];
+    [_tonemapPopup addItemsWithTitles:@[@"Off", @"ACES", @"Filmic"]];
+    [_tonemapPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.tonemap)];
+    _tonemapPopup.controlSize = NSControlSizeSmall;
+    _tonemapPopup.toolTip = @"HDR-style output tonemapping applied by the post-process blit.";
+    [postInner addSubview:_tonemapPopup];
+    [self addText:@"Tonemap" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:360 y:8 width:66 lines:1];
+
+    _scalingPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, 36, 108, kRowHeight) pullsDown:NO];
+    [_scalingPopup addItemsWithTitles:@[@"Bilinear", @"Bicubic", @"Lanczos", @"FSR", @"Nearest"]];
+    [_scalingPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.scaling_filter)];
+    _scalingPopup.controlSize = NSControlSizeSmall;
+    _scalingPopup.toolTip = @"Filter used when the render resolution differs from the window size.";
+    [postInner addSubview:_scalingPopup];
+    [self addText:@"Upscaler" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:12 y:40 width:88 lines:1];
+
+    _upscalePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(330, 36, 138, kRowHeight) pullsDown:NO];
+    [_upscalePopup addItemsWithTitles:@[@"Off", @"Sharpen 1x", @"2x Crisp", @"2x Smooth", @"2x xBR"]];
+    [_upscalePopup selectItemAtIndex:static_cast<NSInteger>(_cfg.texture_upscale)];
+    _upscalePopup.controlSize = NSControlSizeSmall;
+    _upscalePopup.toolTip = @"Optional GPU texture upscale for low-resolution packs.";
+    [postInner addSubview:_upscalePopup];
+    [self addText:@"Texture upscale" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:222 y:40 width:104 lines:1];
+
+    [self addText:@"FOV" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:484 y:40 width:30 lines:1];
+    _fovSlider = [self sliderAt:520 y:36 width:170 min:70.0 max:150.0
+                          value:static_cast<double>(_cfg.camera_fov)];
+    _fovSlider.toolTip = @"Race camera field of view (70–150 degrees).";
+    [postInner addSubview:_fovSlider];
+
+    [self addText:@"Sharpening" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:12 y:72 width:88 lines:1];
+    _sharpenSlider = [self sliderAt:104 y:68 width:140 min:0.0 max:1.0
+                              value:static_cast<double>(_cfg.sharpen)];
+    _sharpenSlider.toolTip = @"CAS/RCAS sharpening strength.";
+    [postInner addSubview:_sharpenSlider];
+
+    [self addText:@"Gamma" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:256 y:72 width:50 lines:1];
+    _gammaSlider = [self sliderAt:310 y:68 width:120 min:0.50 max:1.80
+                            value:static_cast<double>(_cfg.gamma)];
+    _gammaSlider.toolTip = @"Output gamma (0.50–1.80; 1.00 is neutral).";
+    [postInner addSubview:_gammaSlider];
+
+    [self addText:@"Contrast" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:444 y:72 width:60 lines:1];
+    _contrastSlider = [self sliderAt:508 y:68 width:110 min:0.50 max:1.50
+                               value:static_cast<double>(_cfg.contrast)];
+    _contrastSlider.toolTip = @"Output contrast (0.50–1.50; 1.00 is neutral).";
+    [postInner addSubview:_contrastSlider];
+
+    [self addText:@"Vibrance" font:LabelFont() color:[NSColor labelColor] toView:postInner
+                x:630 y:72 width:64 lines:1];
+    _vibranceSlider = [self sliderAt:698 y:68 width:110 min:-0.50 max:1.0
+                               value:static_cast<double>(_cfg.vibrance)];
+    _vibranceSlider.toolTip = @"Boosts muted colours without tinting neutrals (-0.50–1.00).";
+    [postInner addSubview:_vibranceSlider];
 
     // ---- Controls: primary + secondary key per action ----
     NSBox* controlsBox = [self addSection:@"Controls" toView:content
@@ -1181,6 +1285,19 @@ static std::string PopupKey(NSPopUpButton* popup) {
     _cfg.window_mode = static_cast<WindowMode>(_modePopup.indexOfSelectedItem);
     _cfg.quality_preset = static_cast<QualityPreset>(_qualityPopup.indexOfSelectedItem);
     _cfg.motion_blur = static_cast<MotionBlurMode>(_blurPopup.indexOfSelectedItem);
+    _cfg.aa_mode = static_cast<AntiAliasingMode>(_aaPopup.indexOfSelectedItem);
+    _cfg.fxaa = (_cfg.aa_mode == AntiAliasingMode::Fxaa);
+    const int msaa_values[] = {0, 2, 4, 8};
+    const NSInteger msaa_idx = std::clamp<NSInteger>(_msaaPopup.indexOfSelectedItem, 0, 3);
+    _cfg.msaa_samples = msaa_values[msaa_idx];
+    _cfg.scaling_filter = static_cast<ScalingFilter>(_scalingPopup.indexOfSelectedItem);
+    _cfg.texture_upscale = static_cast<TextureUpscaleMode>(_upscalePopup.indexOfSelectedItem);
+    _cfg.tonemap = static_cast<TonemapMode>(_tonemapPopup.indexOfSelectedItem);
+    _cfg.camera_fov = static_cast<int>(std::lround(_fovSlider.doubleValue));
+    _cfg.sharpen = static_cast<float>(_sharpenSlider.doubleValue);
+    _cfg.gamma = static_cast<float>(_gammaSlider.doubleValue);
+    _cfg.contrast = static_cast<float>(_contrastSlider.doubleValue);
+    _cfg.vibrance = static_cast<float>(_vibranceSlider.doubleValue);
     _cfg.vsync = (_vsyncCheck.state == NSControlStateValueOn);
     _cfg.verbose_logs = (_verboseCheck.state == NSControlStateValueOn);
     _cfg.high_quality_preset = (_cfg.quality_preset == QualityPreset::Ultra);

@@ -98,6 +98,10 @@ using WNDPROC = LRESULT (*)(HWND, UINT, WPARAM, LPARAM);
 #define FALSE 0
 #endif
 
+#ifndef WINAPI
+#define WINAPI
+#endif
+
 #define INVALID_HANDLE_VALUE (reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1)))
 #define INVALID_SOCKET (-1)
 
@@ -122,6 +126,41 @@ typedef struct FILETIME {
     DWORD dwLowDateTime;
     DWORD dwHighDateTime;
 } FILETIME, *PFILETIME;
+
+typedef struct SYSTEMTIME {
+    WORD wYear;
+    WORD wMonth;
+    WORD wDayOfWeek;
+    WORD wDay;
+    WORD wHour;
+    WORD wMinute;
+    WORD wSecond;
+    WORD wMilliseconds;
+} SYSTEMTIME, *PSYSTEMTIME, *LPSYSTEMTIME;
+
+// The v1.5.0 VFS uses the Win32 find/stat shapes directly; the shim below
+// implements them on top of opendir/stat so the indexed lookup stays identical.
+typedef struct WIN32_FIND_DATAW {
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+    DWORD dwReserved0;
+    DWORD dwReserved1;
+    WCHAR cFileName[260];
+    WCHAR cAlternateFileName[14];
+} WIN32_FIND_DATAW, *PWIN32_FIND_DATAW, *LPWIN32_FIND_DATAW;
+
+typedef struct WIN32_FILE_ATTRIBUTE_DATA {
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+} WIN32_FILE_ATTRIBUTE_DATA, *LPWIN32_FILE_ATTRIBUTE_DATA;
 
 union LARGE_INTEGER {
     struct {
@@ -162,7 +201,33 @@ union LARGE_INTEGER {
 #define FILE_CURRENT 1
 #define FILE_END 2
 
+// Windows exception codes are also used by the platform-neutral crash report
+// writer, so provide the numeric values on macOS too.
+#define EXCEPTION_ACCESS_VIOLATION 0xC0000005
+#define EXCEPTION_ILLEGAL_INSTRUCTION 0xC000001D
+#define EXCEPTION_INT_DIVIDE_BY_ZERO 0xC0000094
+#define EXCEPTION_IN_PAGE_ERROR 0xC0000006
+#define EXCEPTION_STACK_OVERFLOW 0xC00000FD
+#define EXCEPTION_PRIV_INSTRUCTION 0xC0000096
+#define STATUS_STACK_BUFFER_OVERRUN 0xC0000409
+
+#define FILE_ATTRIBUTE_READONLY 0x00000001
+#define FILE_ATTRIBUTE_DIRECTORY 0x00000010
+#define FILE_ATTRIBUTE_NORMAL 0x00000080
+
+// FindFirstFileExW info levels / search ops / flags (all behave the same in the
+// POSIX shim; the values only need to exist for the port's call sites).
+#define GetFileExInfoStandard 0
+#define FindExInfoBasic 0
+#define FindExSearchNameMatch 0
+#define FIND_FIRST_EX_LARGE_FETCH 0x00000002
+
 #define MB_OK 0x00000000
+#define MB_YESNO 0x00000004
+#define MB_DEFBUTTON2 0x00000100
+#define IDOK 1
+#define IDYES 6
+#define IDNO 7
 #define MB_ICONINFORMATION 0x00000040
 #define MB_ICONWARNING 0x00000030
 #define MB_ICONERROR 0x00000010
@@ -212,6 +277,19 @@ FARPROC GetProcAddress(HMODULE hModule, const char* lpProcName);
 BOOL FreeLibrary(HMODULE hLibModule);
 DWORD GetLastError(void);
 void SetLastError(DWORD dwErrCode);
+
+HANDLE FindFirstFileExW(const WCHAR* lpFileName, int fInfoLevelId, WIN32_FIND_DATAW* lpFindFileData,
+                        int fSearchOp, void* lpSearchFilter, DWORD dwAdditionalFlags);
+BOOL FindNextFileW(HANDLE hFindFile, WIN32_FIND_DATAW* lpFindFileData);
+BOOL FindClose(HANDLE hFindFile);
+BOOL GetFileAttributesExW(const WCHAR* lpFileName, int fInfoLevelId,
+                          WIN32_FILE_ATTRIBUTE_DATA* lpFileInformation);
+void GetLocalTime(SYSTEMTIME* lpSystemTime);
+
+#define MOVEFILE_REPLACE_EXISTING 0x00000001
+BOOL MoveFileExW(const WCHAR* lpExistingFileName, const WCHAR* lpNewFileName, DWORD dwFlags);
+// POSIX std::filesystem::path::c_str() is narrow; upstream passes it straight in.
+BOOL MoveFileExW(const char* lpExistingFileName, const char* lpNewFileName, DWORD dwFlags);
 
 BOOL CloseHandle(HANDLE hObject);
 BOOL ReadFile(HANDLE hFile, void* lpBuffer, DWORD nNumberOfBytesToRead,
@@ -285,6 +363,15 @@ int _stricmp(const char* a, const char* b);
 inline int _strnicmp(const char* a, const char* b, size_t n) { return strncasecmp(a, b, n); }
 int _wcsnicmp(const wchar_t* a, const wchar_t* b, size_t n);
 int _wcsicmp(const wchar_t* a, const wchar_t* b);
+// On POSIX, std::filesystem::path::c_str() is UTF-8 char*, so upstream's
+// Windows-only _wcsicmp(path.c_str(), ...) calls arrive narrow here.
+int _wcsicmp(const char* a, const char* b);
+
+// MSVC stdio locking/nolock entry points used by the bionic fast-scan shim.
+inline int _fgetc_nolock(FILE* f) { return std::fgetc(f); }
+inline int _ungetc_nolock(int c, FILE* f) { return std::ungetc(c, f); }
+inline void _lock_file(FILE* f) { ::flockfile(f); }
+inline void _unlock_file(FILE* f) { ::funlockfile(f); }
 
 // ---- Win32 synchronisation/interlocked primitives used by the ARMv7 arena ----
 // SRWLOCK is an exclusive lock in the port, so std::mutex has the right semantics.
@@ -299,6 +386,7 @@ inline unsigned char _BitScanReverse(unsigned long* index, unsigned long mask) {
     return 1;
 }
 void* _aligned_malloc(size_t size, size_t alignment);
+void* _aligned_realloc(void* ptr, size_t size, size_t alignment);
 void _aligned_free(void* ptr);
 
 int _wopen(const wchar_t* path, int oflag, int pmode);

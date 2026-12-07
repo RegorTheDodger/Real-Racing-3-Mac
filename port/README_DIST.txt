@@ -1,19 +1,23 @@
-Real Racing 3 — Apple Silicon macOS port, v1.2.1
-===============================================
+Real Racing 3 — Apple Silicon macOS port, v1.3
+=============================================
+
+Shared runtime synced with PythonnXD's Real Racing 3 PC Port v1.5.0.
 
 This macOS port is built on PythonnXD's Real Racing 3 PC port:
   https://github.com/PythonnXD/Real-Racing-3-PC-Port
 
-v1.4.1 brings the macOS build up to date with every upstream release through v1.4.0.
+v1.3 brings the macOS build up to date with every upstream release through v1.5.0
+(the Graphic Update), plus the macOS motion-blur pass.
 
-WHAT'S NEW IN 1.2.1
--------------------
+WHAT'S NEW IN 1.3
+-----------------
 * The launcher stays open while you play. Play starts the game in its own process
   and the footer's Quit Game button stops it; the launcher returns when the game
   exits, ready to play again or change settings.
 * (1.2) Fixed the blank launcher window; the content now renders and scrolls under
   the fixed footer.
-* (1.2) Motion blur is temporarily disabled (roadmap; see below).
+* Motion blur: per-object velocity-buffer blur with Off / Low / Medium / High in
+  the launcher; the window title shows MB:<level> while it runs.
 * Game version profiles: keep several RR3 builds side by side. Each profile has its
   own extracted libraries, APK path, data folder and saves. New… / Open / Delete are
   in the launcher, and the profile dropdown switches between them.
@@ -30,6 +34,23 @@ WHAT'S NEW IN 1.2.1
 * ARMv7 (armeabi-v7a) support is in the shared runtime, but it cannot work on
   macOS: Darwin reserves the low 4 GB that 32-bit guest code must map into. Use an
   arm64-v8a APK on macOS; the Windows/Linux port supports ARMv7.
+* Synced with PythonnXD's v1.5.0 Graphic Update:
+  - Post-processing: hardware MSAA (2x / 4x / 8x), FXAA / SMAA, scaling filters
+    (Bilinear / Bicubic / Lanczos / FSR 1.0 / Nearest), CAS/RCAS sharpening,
+    gamma, contrast, vibrance, and ACES / Filmic tonemapping. The macOS launcher
+    has a Post-processing section for these; wheel axis indices stay in the
+    config file / command line.
+  - GPU texture upscaler (Sharpen 1x, 2x Crisp, 2x Smooth, 2x xBR).
+  - Graphics resource usage estimate and a race camera FOV slider (70-150).
+  - F3 FPS overlay, F4 input bar, F9 race HUD, F12 screenshot.
+  - Steering wheel support, remappable gamepad, secondary keyboard bindings,
+    smooth pedals and steering ramp/return tuning.
+  - Faster startup and track loading (ATC decode, shader cache, indexed VFS).
+  - Automatic save backups with restore; Discord Rich Presence track/race
+    status; crash reports (text report on macOS; the Windows-only .dmp minidump
+    sidecar is not produced).
+  - Fixes across GLES, JNI, OpenSL audio, online HTTP, Dynarmic/bionic, UTF-8
+    paths, keybinds, updater, version profiles and save tools.
 
 GAME FILES REQUIRED
 -------------------
@@ -88,8 +109,12 @@ Keyboard (defaults; every action can be rebound to two keys in the launcher):
   C                     Camera
   V                     Look back
   Escape                Pause / Back
+  F3                    Toggle FPS overlay
+  F4                    Toggle input telemetry bar
+  F9                    Toggle race HUD
   F10                   Cycle windowed / borderless / fullscreen
   F11 / Option+Enter    Toggle fullscreen
+  F12                   Save screenshot
 
 Gamepad (Xbox, DualShock 4 / DualSense, Switch Pro):
   A / Cross or RT / R2     Throttle
@@ -106,11 +131,12 @@ Saves live in the active profile's userdata folder (default:
 backups or import saves; importing always copies your existing saves to a
 timestamped backup folder first.
 
-ROADMAP
--------
-Motion blur is temporarily disabled: the post-process does not render correctly
-yet, so there is no launcher control and motion_blur is forced off. It will
-return in a later release.
+NOTES
+-----
+Motion blur shipped in v1.3 as a per-object velocity-buffer pass. Enabling it
+turns MSAA off, because the velocity and scale targets are single-sample. The
+v1.5.0 post-processing options are read from rr3_pc.ini on macOS; the AppKit
+launcher does not have a Post-processing tab yet.
 
 CREDITS
 -------

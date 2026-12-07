@@ -130,6 +130,7 @@ target_link_libraries(rr3_config_lib PUBLIC rr3_platform ZLIB::ZLIB)
 add_library(rr3_core STATIC
     src/cpu_dynarmic.cpp
     src/elf_loader.cpp
+    src/rr3_patches.cpp
 )
 target_include_directories(rr3_core PUBLIC src "${RR3_COMPAT_INCLUDES}")
 target_link_libraries(rr3_core PUBLIC dynarmic rr3_platform)
