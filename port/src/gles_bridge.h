@@ -87,8 +87,6 @@ public:
     // Optional override for glGetString(GL_RENDERER) if needed for preset matching.
     void SetRendererOverride(const std::string& override_str) { renderer_override_ = override_str; }
 
-    // Wall-clock frame time, used to keep motion-blur length independent of refresh rate.
-
     // Diagnostics counters.
     uint64_t DrawCallCount() const { return draw_calls_; }
     uint64_t SwapCount() const { return swap_count_; }
@@ -100,13 +98,6 @@ private:
     void DestroyScaleFbo();
     void BlitScaleFboToBackbuffer();
     bool MotionBlurEnabled() const { return cfg_.motion_blur != MotionBlurMode::Off; }
-
-    // Motion-blur bring-up diagnostics (enabled with RR3_MB_DEBUG=1). Dumps shader
-    // sources, program uniform tables and per-frame draw counts to /tmp/rr3-shaders.
-    bool MbDiagEnabled();
-    void MbDumpShader(uint32_t shader, uint32_t type);
-    void MbIndexProgram(uint32_t program);
-    void MbFrameSummary();
 
     // ---- Velocity-buffer motion blur (per-object reprojection) ----
     struct MbProgInfo { int mvp_loc = -1; int pos_attr = -1; bool is_2d = false; };
@@ -204,14 +195,7 @@ private:
     bool blit_link_failed_ = false;
     int blit_loc_tex_ = -1;
 
-    bool mb_diag_checked_ = false;
-    bool mb_diag_ = false;
     uint32_t mb_current_program_ = 0;
-    std::unordered_map<uint32_t, uint32_t> mb_shader_type_;
-    std::unordered_map<uint32_t, std::string> mb_shader_src_;
-    std::unordered_map<uint32_t, std::vector<uint32_t>> mb_program_shaders_;
-    std::unordered_map<uint32_t, std::string> mb_program_uniforms_;
-    std::unordered_map<uint32_t, uint32_t> mb_frame_draws_by_program_;
 
     std::string gl_vendor_;
     std::string gl_renderer_;

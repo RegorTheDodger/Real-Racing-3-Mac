@@ -1089,98 +1089,16 @@ void GlesBridge::SetVsync(bool enabled) {
     }
 }
 
-bool GlesBridge::MbDiagEnabled() {
-    if (!mb_diag_checked_) {
-        const char* v = std::getenv("RR3_MB_DEBUG");
-        mb_diag_ = v && *v && std::strcmp(v, "0") != 0;
-        mb_diag_checked_ = true;
-        if (mb_diag_) {
-            std::error_code ec;
-            std::filesystem::create_directories("/tmp/rr3-shaders", ec);
-            std::fprintf(stdout, "[MB] diagnostics on -> /tmp/rr3-shaders\n");
-        }
-    }
-    return mb_diag_;
-}
-
-void GlesBridge::MbDumpShader(uint32_t shader, uint32_t type) {
-    if (!MbDiagEnabled()) return;
-    auto it = mb_shader_src_.find(shader);
-    if (it == mb_shader_src_.end() || it->second.empty()) return;
-    const char* ext = (type == 0x8B31u) ? "vert" : ((type == 0x8B30u) ? "frag" : "sh");
-    char path[160];
-    std::snprintf(path, sizeof(path), "/tmp/rr3-shaders/%u.%s", shader, ext);
-    FILE* f = std::fopen(path, "wb");
-    if (!f) return;
-    std::fwrite(it->second.data(), 1, it->second.size(), f);
-    std::fclose(f);
-}
-
-void GlesBridge::MbIndexProgram(uint32_t program) {
-    if (!MbDiagEnabled() || !program) return;
-    GLint n = 0;
-    glGetProgramiv(static_cast<GLuint>(program), GL_ACTIVE_UNIFORMS, &n);
-    std::string desc;
-    char line[512];
-    for (GLint i = 0; i < n; ++i) {
-        char name[256]{};
-        GLsizei len = 0;
-        GLint size = 0;
-        GLenum type = 0;
-        glGetActiveUniform(static_cast<GLuint>(program), static_cast<GLuint>(i),
-                           sizeof(name) - 1, &len, &size, &type, name);
-        GLint loc = glGetUniformLocation(static_cast<GLuint>(program), name);
-        std::snprintf(line, sizeof(line), "  u[%d] loc=%d type=0x%x size=%d %s\n",
-                      static_cast<int>(i), static_cast<int>(loc),
-                      static_cast<unsigned>(type), static_cast<int>(size), name);
-        desc += line;
-    }
-    mb_program_uniforms_[program] = desc;
-    auto sit = mb_program_shaders_.find(program);
-    if (sit != mb_program_shaders_.end()) {
-        for (uint32_t sh : sit->second) {
-            auto t = mb_shader_type_.find(sh);
-            MbDumpShader(sh, t != mb_shader_type_.end() ? t->second : 0u);
-        }
-    }
-    std::fprintf(stdout, "[MB] program %u uniforms (%d):\n%s", program, static_cast<int>(n), desc.c_str());
-}
-
 namespace {
-// Blur policy constants, kept next to the diagnostics so the trigger and the matcher
-// cannot drift apart.
+// Blur policy constants, shared by the trigger and the matcher so they cannot drift
+// apart.
 constexpr int kMbMinSceneDraws = 24;        // skip helper passes with only a few 3D draws
 constexpr int kMbSceneDrawsNum = 3;         // a frame must reach 3/5 of the last frame's
 constexpr int kMbSceneDrawsDen = 5;         // 3D draw count before it is treated as the scene
 constexpr float kMbMovedEpsilon = 1e-4f;    // per-element matrix delta that counts as motion
 constexpr int kMbTaps = 32;                 // gather samples; the shader, log and docs derive from this
 constexpr int kMbVelocityReuseFrames = 2;   // repeated display frames may reuse velocity
-
-struct MbFrameDiag {
-    int is2d = 0, blend = 0, no_mvp = 0, no_prog = 0, no_attr = 0;
-};
-MbFrameDiag g_mbd;
 }  // namespace
-
-void GlesBridge::MbFrameSummary() {
-    if (!MbDiagEnabled() || mb_frame_draws_by_program_.empty()) return;
-    if ((swap_count_ % 30) != 0) { mb_frame_draws_by_program_.clear(); return; }
-    std::fprintf(stdout, "[MB] frame draws:");
-    int shown = 0;
-    for (const auto& kv : mb_frame_draws_by_program_) {
-        std::fprintf(stdout, " %u:%u", kv.first, kv.second);
-        if (++shown >= 14) break;
-    }
-    std::fprintf(stdout, "\n");
-    std::fprintf(stdout, "[MB] blur: rec=%zu matched=%zu replayed=%llu passes=%llu reuse=%d 2d=%d prog=%d mvp=%d blend=%d attr=%d%s\n",
-                 mb_draws_.size(), mb_matched_.size(),
-                 static_cast<unsigned long long>(mb_replay_draws_),
-                 static_cast<unsigned long long>(mb_blur_passes_), mb_vel_reused_ ? 1 : 0,
-                 g_mbd.is2d, g_mbd.no_prog, g_mbd.no_mvp, g_mbd.blend, g_mbd.no_attr,
-                 mb_targets_ready_ ? " ready" : "");
-    g_mbd = MbFrameDiag{};
-    mb_frame_draws_by_program_.clear();
-}
 
 // ---------------------------------------------------------------------------
 // Velocity-buffer motion blur (per-object reprojection)
@@ -1365,7 +1283,6 @@ void GlesBridge::MbResetState() {
 }
 
 void GlesBridge::MbRecordProgram(uint32_t prog) {
-    MbIndexProgram(prog);
     // Every world-space Mint3D program uses u_ModelToProj. A lone u_mvp uniform only
     // shows up on a 2D UI shader here, so it is not accepted as an MVP source: doing so
     // would mark that shader 3D and replay UI geometry into the velocity buffer.
@@ -1558,9 +1475,6 @@ void GlesBridge::MbPrepareTargets() {
                                        : "unavailable (targets or programs failed to build)");
         std::fflush(stdout);
     }
-    if (MbDiagEnabled()) {
-        std::fprintf(stdout, "[MB] velocity targets %dx%d ready=%d\n", w, h, mb_targets_ready_ ? 1 : 0);
-    }
 }
 
 // A buffer the engine deletes mid-frame must never be replayed: binding or drawing from a
@@ -1604,14 +1518,8 @@ void GlesBridge::MbReplayDraw(bool indexed, uint32_t mode, int count, uint32_t t
 
     // World-space geometry with an MVP and a bound position buffer is replayed; 2D and
     // unbuffered draws are retained only so the draw-order fallback stays aligned.
-    if (is_2d) ++g_mbd.is2d;
-    else if (pit == mb_prog_info_.end()) ++g_mbd.no_prog;
-    else if (!rec.has_mvp) ++g_mbd.no_mvp;
-    else if (mb_blend_) ++g_mbd.blend;
     if (is_2d || pit == mb_prog_info_.end() || !rec.has_mvp ||
         pit->second.pos_attr < 0) {
-        if (!is_2d && pit != mb_prog_info_.end() && rec.has_mvp &&
-            pit->second.pos_attr < 0) ++g_mbd.no_attr;
         mb_draws_.push_back(rec);
         return;
     }
@@ -1630,7 +1538,6 @@ void GlesBridge::MbReplayDraw(bool indexed, uint32_t mode, int count, uint32_t t
             rec.drawable = !indexed || rec.elem_buffer != 0;
         }
     }
-    if (!rec.drawable) ++g_mbd.no_attr;
     mb_draws_.push_back(rec);
 }
 
@@ -1684,7 +1591,6 @@ int GlesBridge::MbMatchPreviousFrame() {
 // save/restore wraps the whole batch, so the bridge issues no GL queries per game draw
 // (which would stall the ANGLE/Metal pipeline).
 void GlesBridge::MbRenderVelocityPass() {
-    const bool diag = MbDiagEnabled();
     auto bind_vao = MbBindVao();
     if (bind_vao) bind_vao(0);
     glUseProgram(mb_vel_prog_);
@@ -1711,27 +1617,8 @@ void GlesBridge::MbRenderVelocityPass() {
             glDrawArrays(static_cast<GLenum>(d.mode), static_cast<GLint>(d.offset), d.count);
         }
         ++mb_replay_draws_;
-        if (diag) {
-            GLenum e = glGetError();
-            if (e) {
-                std::fprintf(stdout,
-                             "[MB] GL error 0x%04x replay prog=%u idx=%d mode=0x%x count=%d type=0x%x "
-                             "pos_buf=%u elem_buf=%u offset=%llu\n",
-                             e, d.program, d.indexed ? 1 : 0, d.mode, d.count, d.type,
-                             d.pos_buffer, d.elem_buffer,
-                             static_cast<unsigned long long>(d.offset));
-            }
-        }
     }
     if (bind_vao) bind_vao(mb_cur_vao_);
-}
-
-static void MbDrainGlErrors(const char* where) {
-    for (int i = 0; i < 8; ++i) {
-        GLenum e = glGetError();
-        if (!e) return;
-        std::fprintf(stdout, "[MB] GL error 0x%04x after %s\n", e, where);
-    }
 }
 
 void GlesBridge::MbApplyBlur() {
@@ -1776,9 +1663,6 @@ void GlesBridge::MbApplyBlur() {
     // Velocity is displacement between consecutive simulation steps, so the shutter is a
     // fraction of one step and the look is independent of present rate: repeated frames
     // reuse the same velocity, a slower display integrates several steps per frame.
-    const bool diag = MbDiagEnabled();
-    if (diag) MbDrainGlErrors("frame draw");
-
     MbState st;
     st.Save();
 
@@ -1797,7 +1681,6 @@ void GlesBridge::MbApplyBlur() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         MbRenderVelocityPass();
-        if (diag) MbDrainGlErrors("velocity pass");
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, mb_blur_fbo_);
@@ -1813,7 +1696,6 @@ void GlesBridge::MbApplyBlur() {
     glUniform1f(mb_g_maxvel_, maxvel);
     glUniform1f(mb_g_shutter_, shutter);
     MbDrawFullscreenQuad();
-    if (diag) MbDrainGlErrors("gather");
 
     glBindFramebuffer(GL_FRAMEBUFFER, scale_fbo_);
     glViewport(0, 0, render_w_, render_h_);
@@ -1824,10 +1706,8 @@ void GlesBridge::MbApplyBlur() {
     glBindTexture(GL_TEXTURE_2D, mb_blur_tex_);
     glUniform1i(mb_c_blur_, 0);
     MbDrawFullscreenQuad();
-    if (diag) MbDrainGlErrors("composite");
 
     st.Restore();
-    if (diag) MbDrainGlErrors("restore");
     ++mb_blur_passes_;
 }
 
@@ -1839,8 +1719,6 @@ void GlesBridge::SwapBuffers() {
         if (!mb_blur_done_ && mb_scene_3d_ > 0) MbApplyBlur();
         BlitScaleFboToBackbuffer();
     }
-    MbFrameSummary();
-    if (MbDiagEnabled()) MbDrainGlErrors("swap");
     eglSwapBuffers(static_cast<EGLDisplay>(display_), static_cast<EGLSurface>(surface_));
     ++swap_count_;
 
@@ -2245,11 +2123,7 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
 
     // ---- All 142 GLES 2.0 core symbols ----
     fn("glActiveTexture", [](CpuContext& c) { glActiveTexture(c.GetW(0)); });
-    fn("glAttachShader", [this](CpuContext& c) {
-        GLuint prog = c.GetW(0), sh = c.GetW(1);
-        glAttachShader(prog, sh);
-        if (MbDiagEnabled()) mb_program_shaders_[prog].push_back(sh);
-    });
+    fn("glAttachShader", [](CpuContext& c) { glAttachShader(c.GetW(0), c.GetW(1)); });
     fn("glBindAttribLocation", [](CpuContext& c) { glBindAttribLocation(c.GetW(0), c.GetW(1), CPtr<GLchar>(c.GetX(2))); });
     fn("glBindBuffer", [this](CpuContext& c) {
         const GLenum target = c.GetW(0);
@@ -2380,12 +2254,7 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
                             static_cast<GLsizei>(c.GetW(6)), static_cast<GLsizei>(c.GetW(7)));
     });
     fn("glCreateProgram", [](CpuContext& c) { c.SetW(0, glCreateProgram()); });
-    fn("glCreateShader", [this](CpuContext& c) {
-        GLenum type = c.GetW(0);
-        GLuint sh = glCreateShader(type);
-        if (MbDiagEnabled()) mb_shader_type_[sh] = type;
-        c.SetW(0, sh);
-    });
+    fn("glCreateShader", [](CpuContext& c) { c.SetW(0, glCreateShader(c.GetW(0))); });
     fn("glCullFace", [](CpuContext& c) { glCullFace(c.GetW(0)); });
     fn("glDeleteBuffers", [this](CpuContext& c) {
         const GLsizei n = static_cast<GLsizei>(c.GetW(0));
@@ -2422,13 +2291,11 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
     });
     fn("glDrawArrays", [this](CpuContext& c) {
         ++draw_calls_;
-        if (MbDiagEnabled()) ++mb_frame_draws_by_program_[mb_current_program_];
         MbReplayDraw(false, c.GetW(0), static_cast<int>(c.GetW(2)), GL_UNSIGNED_SHORT, c.GetW(1));
         glDrawArrays(c.GetW(0), static_cast<GLint>(c.GetW(1)), static_cast<GLsizei>(c.GetW(2)));
     });
     fn("glDrawElements", [this](CpuContext& c) {
         ++draw_calls_;
-        if (MbDiagEnabled()) ++mb_frame_draws_by_program_[mb_current_program_];
         MbReplayDraw(true, c.GetW(0), static_cast<int>(c.GetW(1)), c.GetW(2), c.GetX(3));
         glDrawElements(c.GetW(0), static_cast<GLsizei>(c.GetW(1)), c.GetW(2), CPtr<void>(c.GetX(3)));
     });
@@ -2590,7 +2457,7 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
         glShaderBinary(static_cast<GLsizei>(c.GetW(0)), CPtr<GLuint>(c.GetX(1)),
                        c.GetW(2), CPtr<void>(c.GetX(3)), static_cast<GLsizei>(c.GetW(4)));
     });
-    fn("glShaderSource", [this](CpuContext& c) {
+    fn("glShaderSource", [](CpuContext& c) {
         GLuint sh = c.GetW(0);
         GLsizei count = static_cast<GLsizei>(c.GetW(1));
         uint64_t str_arr = c.GetX(2);
@@ -2605,17 +2472,6 @@ void GlesBridge::RegisterSymbols(ElfLoader& loader) {
             glShaderSource(sh, count, ptrs.data(), lengths);
         } else {
             glShaderSource(sh, count, CPtr<const GLchar*>(str_arr), lengths);
-        }
-        if (MbDiagEnabled()) {
-            std::string src;
-            for (GLsizei i = 0; i < count && i < static_cast<GLsizei>(ptrs.size()); ++i) {
-                const GLchar* p = ptrs[static_cast<size_t>(i)];
-                if (!p) continue;
-                GLint len = lengths ? lengths[i] : -1;
-                if (len < 0) src.append(p);
-                else src.append(p, static_cast<size_t>(len));
-            }
-            if (!src.empty()) mb_shader_src_[sh] = std::move(src);
         }
     });
     fn("glStencilFunc", [](CpuContext& c) {
