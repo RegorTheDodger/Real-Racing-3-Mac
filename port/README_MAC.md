@@ -289,10 +289,11 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
 * The launcher stays open while the game runs. Play spawns the game as a child
   process (`--play --config …`) and the footer exposes **Quit Game**; when the child
   exits, the launcher is brought back. Closing the launcher stops the game too.
-* The launcher now follows upstream v1.3.1/v1.4.0's feature set in a single scrollable
+* The launcher now follows upstream v1.5.0's feature set in a single scrollable
   AppKit window: version profiles (`versions/<name>/` with per-profile userdata,
   libraries, APK and data folder), dual key bindings, mouse steering, gamepad deadzone/
-  sensitivity/rumble, clear-data, Discord Rich Presence and the About/credits panel. On
+  sensitivity/rumble, clear-data, post-processing, Discord Rich Presence and the
+  About/credits panel. On
   macOS Discord IPC is a UNIX socket under `$TMPDIR` instead of a named pipe. Version
   profiles sit next to the config file (`--config` parent, or `RR3_PORT_BASE_DIR`).
 * The binary is a plain executable. `./mac/make_app.sh --portable <dir>` wraps it in a
