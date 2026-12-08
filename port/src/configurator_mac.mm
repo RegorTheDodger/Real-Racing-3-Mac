@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -426,6 +427,11 @@ static std::string PopupKey(NSPopUpButton* popup) {
     NSTextField* _dataField;
     NSTextField* _apkField;
     NSPopUpButton* _modePopup;
+    NSPopUpButton* _sizePopup;
+    NSPopUpButton* _renderScalePopup;
+    NSPopUpButton* _fpsCapPopup;
+    NSPopUpButton* _anisoPopup;
+    NSButton* _onlineCheck;
     NSPopUpButton* _qualityPopup;
     NSPopUpButton* _blurPopup;
     NSButton* _vsyncCheck;
@@ -756,7 +762,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
     Rr3RootView* rootView = [[Rr3RootView alloc] initWithFrame:NSMakeRect(0, 0, windowW, windowH)];
     _window.contentView = rootView;
 
-    const CGFloat documentH = 752.0;
+    const CGFloat documentH = 794.0;
     Rr3TopDownView* content = [[Rr3TopDownView alloc] initWithFrame:
         NSMakeRect(0, 0, kWindowWidth, documentH)];
     content.paintsBackground = NO;
@@ -938,6 +944,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
         {@"Extract libraries", @selector(extractLibs:), 124.0},
         {@"Import save…", @selector(importSave:), 88.0},
         {@"Export save…", @selector(exportSave:), 88.0},
+        {@"Backups…", @selector(backupsTapped:), 84.0},
         {@"Open saves folder", @selector(openSaves:), 124.0},
         {@"Clear data…", @selector(clearData:), 100.0},
     };
@@ -964,7 +971,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
 
     // ===== Display & graphics =============================================
     const CGFloat displayY = topY + dataH + kSectionGap;
-    const CGFloat displayH = 136.0;
+    const CGFloat displayH = 178.0;
     Rr3CardView* displayCard = [self addCard:@"DISPLAY & GRAPHICS" toView:content
                                           x:leftX y:displayY width:kLeftColumnWidth height:displayH];
     NSView* displayInner = displayCard.content;
@@ -1000,10 +1007,118 @@ static std::string PopupKey(NSPopUpButton* popup) {
     _verboseCheck.controlSize = NSControlSizeSmall;
     [displayInner addSubview:_verboseCheck];
 
-    const CGFloat disp2 = 40.0;
+    // Window size, render scale, FPS cap and anisotropy already exist in PcConfig;
+    // the launcher previously made users edit rr3_pc.ini to reach them.
+    const CGFloat disp2 = 38.0;
+    [self addText:@"Window size" font:LabelFont() color:[NSColor labelColor] toView:displayInner
+                x:16 y:disp2 + 4 width:76 lines:1];
+    _sizePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(96, disp2, 130, kRowHeight)
+                                             pullsDown:NO];
+    struct SizeChoice { NSString* title; int w; int h; };
+    static const SizeChoice kSizeChoices[] = {
+        {@"Auto", 0, 0},
+        {@"1280 × 720", 1280, 720},
+        {@"1600 × 900", 1600, 900},
+        {@"1920 × 1080", 1920, 1080},
+        {@"2560 × 1440", 2560, 1440},
+        {@"3840 × 2160", 3840, 2160},
+    };
+    NSInteger sizeIndex = 0;
+    bool sizeMatched = false;
+    for (const SizeChoice& choice : kSizeChoices) {
+        [_sizePopup addItemWithTitle:choice.title];
+        _sizePopup.lastItem.representedObject = @[ @(choice.w), @(choice.h) ];
+        if (_cfg.width == choice.w && _cfg.height == choice.h) {
+            sizeIndex = _sizePopup.numberOfItems - 1;
+            sizeMatched = true;
+        }
+    }
+    if (_cfg.width > 0 && _cfg.height > 0 && !sizeMatched) {
+        NSString* custom = [NSString stringWithFormat:@"%d × %d", _cfg.width, _cfg.height];
+        [_sizePopup addItemWithTitle:custom];
+        _sizePopup.lastItem.representedObject = @[ @(_cfg.width), @(_cfg.height) ];
+        sizeIndex = _sizePopup.numberOfItems - 1;
+    }
+    [_sizePopup selectItemAtIndex:sizeIndex];
+    StylePopup(_sizePopup);
+    _sizePopup.toolTip = @"Windowed size. Auto picks the largest 16:9 window that fits your display.";
+    [displayInner addSubview:_sizePopup];
+
+    [self addText:@"Scale" font:LabelFont() color:[NSColor labelColor] toView:displayInner
+                x:238 y:disp2 + 4 width:54 lines:1];
+    _renderScalePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(296, disp2, 78, kRowHeight)
+                                                    pullsDown:NO];
+    static const int kScalePercents[] = {50, 75, 100, 125, 150, 200};
+    NSInteger scaleIndex = 2;
+    for (int pct : kScalePercents) {
+        [_renderScalePopup addItemWithTitle:[NSString stringWithFormat:@"%d%%", pct]];
+        _renderScalePopup.lastItem.representedObject = @(pct / 100.0);
+        if (std::fabs(_cfg.render_scale - pct / 100.0f) < 0.005f) scaleIndex = _renderScalePopup.numberOfItems - 1;
+    }
+    if (std::fabs(_cfg.render_scale * 100.0f - 50.0f) > 0.5f &&
+        std::fabs(_cfg.render_scale * 100.0f - 75.0f) > 0.5f &&
+        std::fabs(_cfg.render_scale * 100.0f - 100.0f) > 0.5f &&
+        std::fabs(_cfg.render_scale * 100.0f - 125.0f) > 0.5f &&
+        std::fabs(_cfg.render_scale * 100.0f - 150.0f) > 0.5f &&
+        std::fabs(_cfg.render_scale * 100.0f - 200.0f) > 0.5f) {
+        [_renderScalePopup addItemWithTitle:[NSString stringWithFormat:@"%.0f%%", _cfg.render_scale * 100.0f]];
+        _renderScalePopup.lastItem.representedObject = @(_cfg.render_scale);
+        scaleIndex = _renderScalePopup.numberOfItems - 1;
+    }
+    [_renderScalePopup selectItemAtIndex:scaleIndex];
+    StylePopup(_renderScalePopup);
+    _renderScalePopup.toolTip = @"3D render resolution as a percentage of the window. Lower is faster; the HUD scales with it.";
+    [displayInner addSubview:_renderScalePopup];
+
+    [self addText:@"FPS cap" font:LabelFont() color:[NSColor labelColor] toView:displayInner
+                x:386 y:disp2 + 4 width:52 lines:1];
+    _fpsCapPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(442, disp2, 86, kRowHeight)
+                                               pullsDown:NO];
+    static const int kFpsCaps[] = {0, 30, 60, 90, 120, 144, 240};
+    NSInteger fpsIndex = 0;
+    for (int cap : kFpsCaps) {
+        NSString* title = cap == 0 ? @"Unlimited" : [NSString stringWithFormat:@"%d", cap];
+        [_fpsCapPopup addItemWithTitle:title];
+        _fpsCapPopup.lastItem.representedObject = @(cap);
+        if (_cfg.fps_cap == cap) fpsIndex = _fpsCapPopup.numberOfItems - 1;
+    }
+    [_fpsCapPopup selectItemAtIndex:fpsIndex];
+    StylePopup(_fpsCapPopup);
+    _fpsCapPopup.toolTip = @"Frame cap. Unlimited follows the display refresh rate (and V-Sync).";
+    [displayInner addSubview:_fpsCapPopup];
+
+    [self addText:@"Aniso" font:LabelFont() color:[NSColor labelColor] toView:displayInner
+                x:538 y:disp2 + 4 width:40 lines:1];
+    _anisoPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(582, disp2, 86, kRowHeight)
+                                             pullsDown:NO];
+    static const int kAnisoLevels[] = {1, 2, 4, 8, 16};
+    NSInteger anisoIndex = 4;
+    for (int level : kAnisoLevels) {
+        [_anisoPopup addItemWithTitle:[NSString stringWithFormat:@"%d×", level]];
+        _anisoPopup.lastItem.representedObject = @(level);
+        if (_cfg.anisotropy == level) anisoIndex = _anisoPopup.numberOfItems - 1;
+    }
+    [_anisoPopup selectItemAtIndex:anisoIndex];
+    StylePopup(_anisoPopup);
+    _anisoPopup.toolTip = @"Texture anisotropic filtering. 16× is sharpest on long road surfaces.";
+    [displayInner addSubview:_anisoPopup];
+
+    const CGFloat disp3 = 70.0;
+    _onlineCheck = [NSButton checkboxWithTitle:@"Online mode (Cloudcell)" target:nil action:nil];
+    _onlineCheck.frame = NSMakeRect(16, disp3, 180, kRowHeight);
+    _onlineCheck.state = _cfg.online_mode ? NSControlStateValueOn : NSControlStateValueOff;
+    _onlineCheck.controlSize = NSControlSizeSmall;
+    _onlineCheck.toolTip = @"Enables cloud HTTP/sockets. Only needed for Project Resurrection online play.";
+    [displayInner addSubview:_onlineCheck];
+    [self addText:@"Off keeps the port fully offline. Changes apply on Play."
+             font:[NSFont systemFontOfSize:10.5]
+            color:[NSColor colorWithWhite:1.0 alpha:0.50]
+           toView:displayInner x:202 y:disp3 + 6 width:458 lines:1];
+
+    const CGFloat disp4 = 100.0;
     [self addText:@"Motion blur" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:16 y:disp2 + 4 width:84 lines:1];
-    _blurPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, disp2, 112, kRowHeight)
+                x:16 y:disp4 + 4 width:84 lines:1];
+    _blurPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, disp4, 112, kRowHeight)
                                              pullsDown:NO];
     [_blurPopup addItemsWithTitles:@[ @"Off", @"Low", @"Medium", @"High" ]];
     [_blurPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.motion_blur)];
@@ -1013,12 +1128,12 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [self addText:@"Single-sample velocity blur. MSAA is disabled while this is on."
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.50]
-           toView:displayInner x:228 y:disp2 + 6 width:448 lines:1];
+           toView:displayInner x:228 y:disp4 + 6 width:448 lines:1];
 
     [self addText:@"F10 cycles window mode  ·  F11 fullscreen  ·  Esc pauses  ·  changes apply on Play"
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.44]
-           toView:displayInner x:16 y:74 width:660 lines:1];
+           toView:displayInner x:16 y:132 width:660 lines:1];
 
     // ===== Post-processing ================================================
     const CGFloat postY = displayY + displayH + kSectionGap;
@@ -1533,6 +1648,50 @@ static std::string PopupKey(NSPopUpButton* popup) {
           title:ok ? @"Export complete" : @"Export failed"];
 }
 
+- (void)backupsTapped:(id)sender {
+    if (_gameTask.isRunning) {
+        [self alert:@"Quit the game before restoring a save backup." title:@"Restore backup"];
+        return;
+    }
+    const auto backups = ListSaveBackups(_cfg.userdata_dir);
+    if (backups.empty()) {
+        [self alert:@"No backups yet. The port creates one automatically when the save changes, "
+                     "and Import save… also backs up the current save before overwriting it."
+              title:@"Restore backup"];
+        return;
+    }
+
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.messageText = @"Restore a save backup";
+    alert.informativeText =
+        @"Choose a snapshot to put back into userdata/doc. The current save is copied to "
+        @"a pre_restore_* backup first, so this is reversible.";
+    [alert addButtonWithTitle:@"Restore"];
+    [alert addButtonWithTitle:@"Cancel"];
+
+    NSPopUpButton* picker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 420, 26)
+                                                       pullsDown:NO];
+    for (const SaveBackupInfo& backup : backups) {
+        std::string label = backup.display_label.empty()
+            ? backup.path.filename().string() : backup.display_label;
+        const double mb = static_cast<double>(backup.total_bytes) / (1024.0 * 1024.0);
+        NSString* title = [NSString stringWithFormat:@"%s · %zu files · %.1f MB",
+                                                     label.c_str(), backup.file_count, mb];
+        [picker addItemWithTitle:title];
+        picker.lastItem.representedObject = ToNSString(backup.path);
+    }
+    alert.accessoryView = picker;
+    if ([alert runModal] != NSAlertFirstButtonReturn) return;
+
+    NSString* selected = picker.selectedItem.representedObject;
+    if (selected.length == 0) return;
+    std::string status;
+    const bool ok = RestoreSaveBackup(FromNSString(selected), _cfg.userdata_dir, status);
+    [self alert:[NSString stringWithUTF8String:status.c_str()]
+          title:ok ? @"Save restored" : @"Restore failed"];
+    [self refreshStatus];
+}
+
 - (void)openSaves:(id)sender {
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(_cfg.userdata_dir) / "doc", ec);
@@ -1576,6 +1735,18 @@ static std::string PopupKey(NSPopUpButton* popup) {
     }
     _cfg.apk_path = PathString(FromNSString(_apkField.stringValue));
     _cfg.window_mode = static_cast<WindowMode>(_modePopup.indexOfSelectedItem);
+    NSArray* sizeChoice = _sizePopup.selectedItem.representedObject;
+    if ([sizeChoice isKindOfClass:[NSArray class]] && sizeChoice.count == 2) {
+        _cfg.width = [sizeChoice[0] intValue];
+        _cfg.height = [sizeChoice[1] intValue];
+    } else {
+        _cfg.width = 0;
+        _cfg.height = 0;
+    }
+    _cfg.render_scale = [_renderScalePopup.selectedItem.representedObject floatValue];
+    _cfg.fps_cap = [_fpsCapPopup.selectedItem.representedObject intValue];
+    _cfg.anisotropy = [_anisoPopup.selectedItem.representedObject intValue];
+    _cfg.online_mode = (_onlineCheck.state == NSControlStateValueOn);
     _cfg.quality_preset = static_cast<QualityPreset>(_qualityPopup.indexOfSelectedItem);
     _cfg.motion_blur = static_cast<MotionBlurMode>(_blurPopup.indexOfSelectedItem);
     _cfg.aa_mode = static_cast<AntiAliasingMode>(_aaPopup.indexOfSelectedItem);

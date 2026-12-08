@@ -169,12 +169,14 @@ target_link_libraries(rr3_gles_jni PUBLIC rr3_core rr3_config_lib ANGLE_EGL ANGL
 add_executable(rr3_pc
     src/main.cpp
     src/configurator_mac.mm
+    src/movie_player_mac.mm
     src/java_firemint.cpp
     src/java_offline_stubs.cpp
     src/audio_opensl.cpp
     src/input_pc.cpp
 )
-set_source_files_properties(src/configurator_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+set_source_files_properties(src/configurator_mac.mm src/movie_player_mac.mm
+    PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 target_include_directories(rr3_pc PRIVATE
     src
     ${RR3_SINGLE_HEADER_INCLUDES}
@@ -192,6 +194,9 @@ target_link_libraries(rr3_pc PRIVATE
     "-framework Cocoa"
     "-framework Metal"
     "-framework QuartzCore"
+    "-framework AVFoundation"
+    "-framework CoreMedia"
+    "-framework CoreVideo"
 )
 set_target_properties(rr3_pc PROPERTIES BUILD_RPATH "@executable_path/angle")
 add_custom_command(TARGET rr3_pc POST_BUILD

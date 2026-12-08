@@ -17,9 +17,31 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
 
-## What's new in v1.4
+## What's new in v1.5
 
-### Blue launcher and new icon
+### Display controls and save restore
+
+The **Display & graphics** card now exposes the settings that previously required editing
+`rr3_pc.ini`: **window size** (Auto or 1280×720 through 3840×2160), **render scale**
+(50–200%), **FPS cap** (Unlimited through 240), **anisotropy** (1×–16×) and **online mode**.
+All five are written to the config on Play, alongside the existing mode, quality and
+post-processing controls.
+
+**Backups…** in Game data lists the automatic and `pre_restore_*` save snapshots with their
+file count and size, and restores one into `userdata/doc` after copying the current save to
+a new `pre_restore_*` backup, so a restore is reversible.
+
+### PythonnXD v1.5.1 hotfixes
+
+* Career banners in Expert and other `gui_assets` menus no longer grab a half-resolution
+  480×320 sprite sheet: the VFS keeps a tier's own atlas and texture format together.
+* MP4 commercials now play in-window with audio, pause the game audio, and skip with
+  Esc, Space, Enter, left click or gamepad A/B/Start. macOS uses AVFoundation instead of
+  Windows Media Foundation.
+* Discord Rich Presence stays on the race while driving (including chase camera and F9
+  hidden HUD) and knows the newer v14.0.1 track slugs.
+
+### v1.4 — Blue launcher and new icon
 
 The macOS launcher now wears RR3's blue: the section markers, the header's “3”, the
 **Play** button and the artwork frame use the blue sampled from the new app icon. **Quit**
@@ -135,7 +157,7 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.4.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.5.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** — the **Get game files…** button has both download links, and the port

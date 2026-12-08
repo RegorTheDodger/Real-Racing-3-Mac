@@ -267,13 +267,21 @@ void OpenSlBridge::OpenSdlAudio(int rate, int channels) {
     }
     sample_rate_ = have.freq;
     channels_ = have.channels;
-    SDL_PauseAudioDevice(sdl_dev_, (play_state_ == kSlPlayStatePlaying) ? 0 : 1);
+    SDL_PauseAudioDevice(sdl_dev_, (play_state_ == kSlPlayStatePlaying && !host_paused_) ? 0 : 1);
 #ifdef __APPLE__
     std::fprintf(stdout, "[AUDIO] OpenSL ES -> SDL2 CoreAudio ready (%d Hz, %d ch, S16)\n",
 #else
     std::fprintf(stdout, "[AUDIO] OpenSL ES -> SDL2 WASAPI ready (%d Hz, %d ch, S16)\n",
 #endif
                  sample_rate_, channels_);
+}
+
+void OpenSlBridge::SetHostPaused(bool paused) {
+    std::lock_guard<std::mutex> lk(audio_mtx_);
+    host_paused_ = paused;
+    if (sdl_dev_) {
+        SDL_PauseAudioDevice(sdl_dev_, (play_state_ == kSlPlayStatePlaying && !host_paused_) ? 0 : 1);
+    }
 }
 
 void OpenSlBridge::CloseSdlAudio() {
@@ -299,7 +307,7 @@ void OpenSlBridge::PumpThreadMain() {
 
         {
             std::lock_guard<std::mutex> lk(audio_mtx_);
-            if (play_state_ == kSlPlayStatePlaying && guest_cb_fn_ != 0 && queued_count_ > 0) {
+            if (play_state_ == kSlPlayStatePlaying && !host_paused_ && guest_cb_fn_ != 0 && queued_count_ > 0) {
                 uint32_t target_bytes = std::max<uint32_t>(last_buf_bytes_ * 3, 4096);
                 uint32_t sdl_queued = sdl_dev_ ? SDL_GetQueuedAudioSize(sdl_dev_) : 0;
                 if (sdl_queued < target_bytes) {

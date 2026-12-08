@@ -1,17 +1,31 @@
-Real Racing 3 — Apple Silicon macOS port, v1.4
+Real Racing 3 — Apple Silicon macOS port, v1.5
 =============================================
 
-Shared runtime synced with PythonnXD's Real Racing 3 PC Port v1.5.0.
+Shared runtime synced with PythonnXD's Real Racing 3 PC Port v1.5.1.
 
 This macOS port is built on PythonnXD's Real Racing 3 PC port:
   https://github.com/PythonnXD/Real-Racing-3-PC-Port
 
-v1.4 adds the blue RR3 launcher treatment and the new Mac Port icon. It also carries
-every upstream release through v1.5.0 (the Graphic Update), plus the macOS motion-blur pass.
+v1.5 exposes the display/performance settings and save restore in the launcher, and adds
+the upstream v1.5.1 hotfixes (banner atlases, in-window MP4 playback, Discord race state).
+It carries every upstream release through v1.5.1 (the Graphic Update plus hotfixes), plus
+the macOS motion-blur pass.
 
-WHAT'S NEW IN 1.4
+WHAT'S NEW IN 1.5
 -----------------
-* Blue launcher accent sampled from the new icon: section markers, the header “3”,
+* Display & graphics: window size (Auto, 1280×720 … 3840×2160), render scale (50–200%),
+  FPS cap (Unlimited … 240), anisotropy (1×–16×) and online mode are all in the
+  launcher and are saved with the rest of the config on Play.
+* Save restore: Backups… lists automatic and pre_restore_* snapshots with file count and
+  size, and restores one after copying the current save to a fresh pre_restore_* backup.
+* Synced with PythonnXD v1.5.1:
+  - Career/Expert banners keep their matching 960×640 (or 2048×1536) sprite atlas instead
+    of falling back to a half-resolution 480×320 sheet.
+  - MP4 commercials play in-window with audio (AVFoundation on macOS), pause the game
+    audio, and skip with Esc, Space, Enter, left click or gamepad A/B/Start.
+  - Discord Rich Presence follows the race through chase camera and F9 hidden HUD, and
+    knows the newer v14.0.1 track slugs.
+* (1.4) Blue launcher accent sampled from the new icon: section markers, the header “3”,
   the Play button and the artwork frame. Play is blue; Quit is the same 140×30 size
   and red. The landscape two-column layout and blue-tinted backdrop are unchanged
   in structure, so every existing control stays where it was.
@@ -40,7 +54,7 @@ WHAT'S NEW IN 1.4
 * ARMv7 (armeabi-v7a) support is in the shared runtime, but it cannot work on
   macOS: Darwin reserves the low 4 GB that 32-bit guest code must map into. Use an
   arm64-v8a APK on macOS; the Windows/Linux port supports ARMv7.
-* Synced with PythonnXD's v1.5.0 Graphic Update:
+* Also in this build — PythonnXD's v1.5.0 Graphic Update:
   - Post-processing: hardware MSAA (2x / 4x / 8x), FXAA / SMAA, scaling filters
     (Bilinear / Bicubic / Lanczos / FSR 1.0 / Nearest), CAS/RCAS sharpening,
     gamma, contrast, vibrance, and ACES / Filmic tonemapping. The macOS launcher
