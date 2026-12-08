@@ -3,25 +3,39 @@ Real Racing 3 — Apple Silicon macOS port (v@VERSION@)
 
 WHAT'S NEW IN v@VERSION@
 -----------------------
-This build adds the blue RR3 launcher treatment and the new Mac Port icon, and
-syncs with PythonnXD's PC port through upstream v1.5.0.
+This is the launcher redesign: every settings card now uses the dark bordered field and
+pill-button treatment, with custom dropdown chevrons, a table-style Controls card, a split
+Gamepad & Mouse card, five post-processing controls across one row with live values, and
+blue sliders. The launcher opens maximised inside the usable screen area (menu bar and Dock
+stay visible; this is not fullscreen) and fits all of its controls without scrolling. It
+includes everything from v1.5: display/performance controls, save restore, and PythonnXD's
+upstream v1.5.1 hotfixes.
 
-* The launcher now uses RR3 blue for its section markers, header “3”, Play button
-  and artwork frame. Play is blue; Quit is the same 140×30 size and red; the
-  landscape two-column layout and blue-tinted backdrop stay readable over the
-  key art.
-* The new Mac Port icon is the launcher header, the Dock/app icon, the README
-  image, the Discord large image and the Windows .ico. The old icon is gone.
-
-* Game version profiles (New... / Open / Delete): each profile keeps its own
-  extracted libraries, APK, data folder and saves, so several RR3 builds can live
-  side by side.
-* Two key bindings per action, plus mouse steering (sensitivity + wheel scroll)
-  and gamepad deadzone / sensitivity / rumble.
-* Clear data... removes saves and extracted libraries only - never your APK or
-  your com.ea.games.r3_row folder.
-* Discord Rich Presence, draw distance, text outlines, stock 7.6.0 and Project
-  Resurrection APK detection, and automatic GPU-pack detection.
+* Launcher redesign: consistent dark fields, icon action pills, a centred seven-row
+  Controls table, a split Gamepad & Mouse card, an even three-column Display & graphics
+  grid, and one row of post-processing controls with inline values.
+* Game Data: both paths share one field width with vertically centred text, and Get game
+  files… now sits at the top-right of the card; its download-page note stays below.
+* Launcher sizing: the two columns widen and stay centred, the header art follows the
+  right edge of that centred layout, and Play / Quit Game / Quit pin to the bottom-right.
+  The bottom of Post-processing and About are no longer clipped, and no setting needs a
+  scrollbar; displays shorter than the 794-point design scale the layout down to fit. The
+  blurred backdrop runs under the transparent titlebar, so there is no black strip above
+  the header.
+* Display & graphics: window size (Auto, 1280×720 … 3840×2160), render scale
+  (50–200%), FPS cap (Unlimited … 240), anisotropy (1×–16×) and online mode are all in
+  the launcher and are saved with the rest of the config on Play.
+* Save restore: Backups… lists automatic and pre_restore_* snapshots with file count and
+  size, and restores one after copying the current save to a fresh pre_restore_* backup,
+  so a restore is reversible.
+* Synced with PythonnXD v1.5.1: career/Expert banners keep their matching sprite atlas;
+  MP4 commercials play in-window with audio (AVFoundation on macOS), pause the game audio
+  and skip from the keyboard, mouse or gamepad; Discord Rich Presence follows the race
+  through chase camera and F9 hidden HUD with the newer v14.0.1 track slugs.
+* Everything from v1.4 remains: blue launcher accent and Play button, red Quit, the new
+  Mac Port icon in the header/Dock/README, game version profiles, dual key bindings,
+  mouse steering, gamepad tuning, Discord Rich Presence and the v1.5.0 Graphic Update
+  post-processing stack.
 * ARMv7 note: upstream v1.4.0 added armeabi-v7a support, but macOS cannot run it
   (Darwin reserves the low 4 GB that 32-bit guest code must map into). Use an
   arm64-v8a APK here; ARMv7 works in the Windows/Linux port.

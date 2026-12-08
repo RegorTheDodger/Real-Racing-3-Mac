@@ -121,6 +121,14 @@ static NSColor* Rr3DangerColor() {
                                alpha:1.0];
 }
 
+static NSColor* Rr3FieldColor() {
+    return [NSColor colorWithSRGBRed:0.125 green:0.145 blue:0.175 alpha:0.95];
+}
+
+static NSColor* Rr3FieldBorderColor() {
+    return [NSColor colorWithWhite:1.0 alpha:0.14];
+}
+
 @interface Rr3CardView : NSView
 @property(nonatomic, copy, readonly) NSString* title;
 @property(nonatomic, strong, readonly) Rr3TopDownView* content;
@@ -152,7 +160,7 @@ static NSColor* Rr3DangerColor() {
     (void)dirtyRect;
     NSRect r = NSInsetRect(self.bounds, 0.5, 0.5);
     NSBezierPath* path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:11 yRadius:11];
-    [[NSColor colorWithSRGBRed:0.045 green:0.052 blue:0.068 alpha:0.82] setFill];
+    [[NSColor colorWithSRGBRed:0.170 green:0.195 blue:0.235 alpha:1.0] setFill];
     [path fill];
     [[NSColor colorWithWhite:1.0 alpha:0.10] setStroke];
     path.lineWidth = 1.0;
@@ -162,14 +170,259 @@ static NSColor* Rr3DangerColor() {
     NSRectFill(NSMakeRect(16, 10, 3, 13));
 
     NSDictionary* attrs = @{
-        NSFontAttributeName : [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold],
-        NSForegroundColorAttributeName : [NSColor colorWithWhite:1.0 alpha:0.74],
+        NSFontAttributeName : [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName : [NSColor colorWithWhite:1.0 alpha:0.82],
         NSKernAttributeName : @0.9
     };
     [_title drawAtPoint:NSMakePoint(27, 9) withAttributes:attrs];
 }
 
 @end
+
+@interface Rr3PathFieldCell : NSTextFieldCell
+@end
+
+@implementation Rr3PathFieldCell
+// Borderless NSTextField cells draw their text at the top of the frame. Inset it
+// left/right like a field and center it vertically so paths sit on the same
+// baseline as the popup values beside them.
+- (NSRect)drawingRectForBounds:(NSRect)rect {
+    NSRect r = [super drawingRectForBounds:rect];
+    r.origin.x = rect.origin.x + 8.0;
+    r.size.width = MAX(0.0, rect.size.width - 16.0);
+    // NSTextFieldCell returns the full field height here and draws text at the
+    // top of it. Shrink the cell rect to one line and center that line in the
+    // field: this is what actually centers the value vertically.
+    r.size.height = std::min(rect.size.height, [self pathLineHeight]);
+    r.origin.y = [self pathVerticalInsetForHeight:rect.size.height] + 0.5;
+    return r;
+}
+
+- (CGFloat)pathLineHeight {
+    return std::ceil(self.font.ascender - self.font.descender + self.font.leading);
+}
+
+- (CGFloat)pathVerticalInsetForHeight:(CGFloat)height {
+    return MAX(0.0, (height - [self pathLineHeight]) / 2.0);
+}
+
+// The static cell draws a centered short line, but the field editor must keep
+// the control's full height so the caret and selection are not clipped. Center
+// its text container instead.
+- (void)centerFieldEditor:(NSText*)textObj {
+    if (![textObj isKindOfClass:[NSTextView class]]) return;
+    NSTextView* editor = (NSTextView*)textObj;
+    editor.textContainerInset =
+        NSMakeSize(0.0, [self pathVerticalInsetForHeight:editor.frame.size.height]);
+    editor.needsDisplay = YES;
+}
+
+- (void)editWithFrame:(NSRect)rect
+               inView:(NSView*)controlView
+               editor:(NSText*)textObj
+             delegate:(id)anObject
+                event:(NSEvent*)event {
+    NSRect editRect = rect;
+    editRect.origin.x += 8.0;
+    editRect.size.width = MAX(0.0, editRect.size.width - 16.0);
+    [super editWithFrame:editRect
+                  inView:controlView
+                  editor:textObj
+                delegate:anObject
+                   event:event];
+    [self centerFieldEditor:textObj];
+}
+
+- (void)selectWithFrame:(NSRect)rect
+                 inView:(NSView*)controlView
+                 editor:(NSText*)textObj
+               delegate:(id)anObject
+                  start:(NSInteger)selStart
+                 length:(NSInteger)selLength {
+    NSRect editRect = rect;
+    editRect.origin.x += 8.0;
+    editRect.size.width = MAX(0.0, editRect.size.width - 16.0);
+    [super selectWithFrame:editRect
+                    inView:controlView
+                    editor:textObj
+                  delegate:anObject
+                     start:selStart
+                    length:selLength];
+    [self centerFieldEditor:textObj];
+}
+@end
+
+// Flat popup used throughout the settings cards: a dark rounded field with a
+// thin border, left-aligned value and a custom chevron. NSPopUpButton still
+// owns the menu/tracking; drawing it ourselves keeps every field visually
+// consistent instead of using the system bezel. The controls table uses the
+// flat variant, which is just the text inside its cell.
+@interface Rr3PopupButton : NSPopUpButton
+@property(nonatomic, assign) BOOL flat;
+@end
+
+@implementation Rr3PopupButton
+- (instancetype)initWithFrame:(NSRect)frameRect pullsDown:(BOOL)flag {
+    if ((self = [super initWithFrame:frameRect pullsDown:flag])) {
+        self.bordered = NO;
+        self.focusRingType = NSFocusRingTypeNone;
+    }
+    return self;
+}
+
+- (void)selectItemAtIndex:(NSInteger)index {
+    [super selectItemAtIndex:index];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)setTitle:(NSString*)title {
+    [super setTitle:title];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    const BOOL flat = self.flat;
+    if (!flat) {
+        NSRect border = NSInsetRect(self.bounds, 0.5, 0.5);
+        NSBezierPath* fieldPath = [NSBezierPath bezierPathWithRoundedRect:border
+                                                                  xRadius:6.0
+                                                                  yRadius:6.0];
+        [Rr3FieldColor() setFill];
+        [fieldPath fill];
+        [Rr3FieldBorderColor() setStroke];
+        fieldPath.lineWidth = 1.0;
+        [fieldPath stroke];
+    }
+
+    NSString* title = self.titleOfSelectedItem ?: @"";
+    // Narrow fields (the table cells at the minimum window width) get a slightly
+    // smaller value so long choices such as "Bilinear" still fit.
+    const CGFloat valueFontSize = self.bounds.size.width < 76.0 ? 10.5 : 11.5;
+    NSDictionary* attributes = @{
+        NSFontAttributeName : [NSFont systemFontOfSize:valueFontSize],
+        NSForegroundColorAttributeName : [NSColor colorWithWhite:1.0 alpha:0.90]
+    };
+    NSSize titleSize = [title sizeWithAttributes:attributes];
+    const CGFloat textX = flat ? 8.0 : 10.0;
+    const CGFloat textW = std::max<CGFloat>(0.0, self.bounds.size.width - textX - (flat ? 20.0 : 24.0));
+    NSRect textRect = NSMakeRect(textX, (self.bounds.size.height - titleSize.height) / 2.0,
+                                 textW, titleSize.height);
+    [title drawInRect:textRect withAttributes:attributes];
+
+    const CGFloat cx = self.bounds.size.width - (flat ? 12.0 : 15.0);
+    const CGFloat cy = NSMidY(self.bounds);
+    NSBezierPath* chevron = [NSBezierPath bezierPath];
+    [chevron moveToPoint:NSMakePoint(cx - 4.0, cy - 2.0)];
+    [chevron lineToPoint:NSMakePoint(cx, cy + 2.0)];
+    [chevron lineToPoint:NSMakePoint(cx + 4.0, cy - 2.0)];
+    chevron.lineWidth = 1.4;
+    chevron.lineCapStyle = NSLineCapStyleRound;
+    [[NSColor colorWithWhite:1.0 alpha:(flat ? 0.34 : 0.55)] setStroke];
+    [chevron stroke];
+
+    if (self.window.firstResponder == self) {
+        NSBezierPath* focus = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 1.5, 1.5)
+                                                             xRadius:6.5
+                                                             yRadius:6.5];
+        [[Rr3AccentColor() colorWithAlphaComponent:0.9] setStroke];
+        focus.lineWidth = 2.0;
+        [focus stroke];
+    }
+}
+@end
+
+// Table chrome behind the key bindings: a rounded header, alternating rows and
+// column separators, matching the settings mockup's grid. It is an image rather
+// than a custom view so the offscreen layout snapshot captures it as reliably as
+// the live window does.
+static const NSInteger kKeyTableTag = 7001;
+constexpr CGFloat kKeyTableHeight = 218.0;
+constexpr CGFloat kKeyTableHeaderHeight = 22.0;
+constexpr CGFloat kKeyTableRowHeight = 28.0;
+constexpr CGFloat kKeyTableActionWidth = 100.0;
+
+struct Rr3KeyTableGeometry {
+    CGFloat width;
+    CGFloat primaryX;
+    CGFloat primaryWidth;
+    CGFloat secondaryX;
+    CGFloat secondaryWidth;
+};
+
+static Rr3KeyTableGeometry Rr3KeyTableGeometryForWidth(CGFloat width) {
+    Rr3KeyTableGeometry g;
+    g.width = width;
+    g.primaryX = kKeyTableActionWidth;
+    g.primaryWidth = std::max<CGFloat>(118.0, (width - kKeyTableActionWidth) * 0.40);
+    g.secondaryX = g.primaryX + g.primaryWidth;
+    g.secondaryWidth = width - g.secondaryX;
+    return g;
+}
+
+static NSImage* Rr3KeyTableImage(NSInteger rowCount, CGFloat width) {
+    const CGFloat height = kKeyTableHeight;
+    const CGFloat headerH = kKeyTableHeaderHeight;
+    const CGFloat rowH = kKeyTableRowHeight;
+    const Rr3KeyTableGeometry geometry = Rr3KeyTableGeometryForWidth(width);
+    NSImage* image = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
+    [image lockFocus];
+    NSAffineTransform* flip = [NSAffineTransform transform];
+    [flip translateXBy:0.0 yBy:height];
+    [flip scaleXBy:1.0 yBy:-1.0];
+    [flip concat];
+    const NSRect outer = NSInsetRect(NSMakeRect(0, 0, width, height), 0.5, 0.5);
+    NSBezierPath* border = [NSBezierPath bezierPathWithRoundedRect:outer
+                                                            xRadius:6.0
+                                                            yRadius:6.0];
+    [NSGraphicsContext saveGraphicsState];
+    [border addClip];
+    [[NSColor colorWithSRGBRed:0.145 green:0.165 blue:0.195 alpha:1.0] setFill];
+    NSRectFill(outer);
+    [[NSColor colorWithWhite:1.0 alpha:0.025] setFill];
+    NSRectFill(outer);
+    [[NSColor colorWithWhite:1.0 alpha:0.045] setFill];
+    NSRectFill(NSMakeRect(0, 0, width, headerH));
+    for (NSInteger i = 0; i < rowCount; ++i) {
+        if (i % 2 == 0) {
+            [[NSColor colorWithWhite:1.0 alpha:0.018] setFill];
+            NSRectFill(NSMakeRect(0, headerH + i * rowH, width, rowH));
+        }
+        [[NSColor colorWithWhite:1.0 alpha:0.065] setFill];
+        NSRectFill(NSMakeRect(0, headerH + (i + 1) * rowH - 1.0, width, 1.0));
+    }
+    [[NSColor colorWithWhite:1.0 alpha:0.065] setFill];
+    NSRectFill(NSMakeRect(0, headerH - 1.0, width, 1.0));
+    for (CGFloat x : {geometry.primaryX, geometry.secondaryX}) {
+        [[NSColor colorWithWhite:1.0 alpha:0.055] setFill];
+        NSRectFill(NSMakeRect(x, 0, 1.0, headerH + rowCount * rowH));
+    }
+    // The key cells read as fields, like the mockup, rather than bare text
+    // on alternating rows. The popups stay flat and draw their values on top.
+    for (NSInteger i = 0; i < rowCount; ++i) {
+        const CGFloat cellY = headerH + i * rowH + 2.0;
+        for (const NSRect& cell : {
+                 NSMakeRect(geometry.primaryX + 2.0, cellY,
+                            geometry.primaryWidth - 4.0, rowH - 4.0),
+                 NSMakeRect(geometry.secondaryX + 2.0, cellY,
+                            geometry.secondaryWidth - 4.0, rowH - 4.0)}) {
+            NSBezierPath* cellPath = [NSBezierPath bezierPathWithRoundedRect:cell
+                                                                     xRadius:5.0
+                                                                     yRadius:5.0];
+            [[NSColor colorWithWhite:1.0 alpha:0.035] setFill];
+            [cellPath fill];
+            [[NSColor colorWithWhite:1.0 alpha:0.10] setStroke];
+            cellPath.lineWidth = 1.0;
+            [cellPath stroke];
+        }
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    [[NSColor colorWithWhite:1.0 alpha:0.09] setStroke];
+    border.lineWidth = 1.0;
+    [border stroke];
+    [image unlockFocus];
+    return image;
+}
 
 // Full-window shell: blurred key art, a dark grade for contrast, and a
 // transparent title bar so the brand can sit in the artwork.
@@ -233,15 +486,19 @@ NSImage* Rr3LauncherBackdrop(void);
 
 namespace {
 
-constexpr CGFloat kWindowWidth = 1200.0;
-constexpr CGFloat kWindowHeight = 804.0;
+// The frame layout is authored against this window, then stretched to the usable
+// screen width. A screen shorter than the design document is scaled down instead
+// of being made scrollable.
+constexpr CGFloat kDesignWindowWidth = 1200.0;
+constexpr CGFloat kDesignDocumentHeight = 794.0;
 constexpr CGFloat kMargin = 30.0;
 constexpr CGFloat kColumnGap = 18.0;
-constexpr CGFloat kRightColumnWidth = 430.0;
-constexpr CGFloat kLeftColumnWidth =
-    kWindowWidth - 2 * kMargin - kColumnGap - kRightColumnWidth;
+constexpr CGFloat kMinRightColumnWidth = 430.0;
+constexpr CGFloat kMaxRightColumnWidth = 510.0;
+constexpr CGFloat kMaxLeftColumnWidth = 1050.0;
 constexpr CGFloat kFooterHeight = 52.0;
-constexpr CGFloat kRowHeight = 24.0;
+constexpr CGFloat kRowHeight = 28.0;
+constexpr CGFloat kFieldLabelCenter = 6.5;
 constexpr CGFloat kSectionGap = 12.0;
 
 NSFont* LabelFont() { return [NSFont systemFontOfSize:12.0]; }
@@ -249,6 +506,7 @@ NSFont* FieldFont() { return [NSFont userFixedPitchFontOfSize:11.0]; }
 
 void StyleFilledButton(NSButton* button, NSColor* color) {
     button.bordered = NO;
+    button.focusRingType = NSFocusRingTypeExterior;
     button.wantsLayer = YES;
     button.layer.backgroundColor = color.CGColor;
     button.layer.cornerRadius = 8.0;
@@ -264,10 +522,41 @@ void StyleFilledButton(NSButton* button, NSColor* color) {
 }
 
 void StyleButton(NSButton* button, BOOL primary) {
-    button.bezelStyle = NSBezelStyleRounded;
+    button.bordered = NO;
+    button.focusRingType = NSFocusRingTypeExterior;
     button.controlSize = NSControlSizeSmall;
     button.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
-    if (primary) StyleFilledButton(button, Rr3AccentColor());
+    button.wantsLayer = YES;
+    button.layer.cornerRadius = 6.0;
+    if (primary) {
+        StyleFilledButton(button, Rr3AccentColor());
+        return;
+    }
+    button.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.115].CGColor;
+    button.layer.borderWidth = 1.0;
+    button.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    NSMutableParagraphStyle* centered = [[NSMutableParagraphStyle alloc] init];
+    centered.alignment = NSTextAlignmentCenter;
+    button.attributedTitle = [[NSAttributedString alloc]
+        initWithString:button.title
+            attributes:@{
+                NSFontAttributeName : [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
+                NSForegroundColorAttributeName : [NSColor colorWithWhite:1.0 alpha:0.90],
+                NSParagraphStyleAttributeName : centered
+            }];
+}
+
+void StyleButtonSymbol(NSButton* button, NSString* symbol) {
+    NSImage* image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+    image.size = NSMakeSize(11.0, 11.0);
+    button.image = image;
+    button.imagePosition = NSImageLeading;
+    button.imageHugsTitle = YES;
+    button.contentTintColor = [NSColor whiteColor];
+}
+
+Rr3PopupButton* MakePopup(NSRect frame) {
+    return [[Rr3PopupButton alloc] initWithFrame:frame pullsDown:NO];
 }
 
 void StyleDangerButton(NSButton* button) {
@@ -423,6 +712,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
 
 @implementation Rr3MacLauncher {
     NSWindow* _window;
+    NSScrollView* _scroll;
     NSTextField* _status;
     NSTextField* _dataField;
     NSTextField* _apkField;
@@ -461,7 +751,9 @@ static std::string PopupKey(NSPopUpButton* popup) {
     NSButton* _playButton;
     NSButton* _quitGameButton;
     NSTask* _gameTask;
+    NSMutableDictionary<NSString*, NSTextField*>* _sliderValueLabels;
     NSMutableArray<NSView*>* _layoutRoots;
+    CGFloat _layoutScale;
     BOOL _launcherDone;
     PcConfig _cfg;
     LauncherOptions _opts;
@@ -503,11 +795,31 @@ static std::string PopupKey(NSPopUpButton* popup) {
                      y:(CGFloat)y
                    width:(CGFloat)width {
     NSTextField* f = [[NSTextField alloc] initWithFrame:NSMakeRect(x, y, width, kRowHeight)];
+    Rr3PathFieldCell* cell = [[Rr3PathFieldCell alloc] initTextCell:@""];
+    cell.font = FieldFont();
+    cell.editable = YES;
+    cell.selectable = YES;
+    cell.bordered = NO;
+    cell.drawsBackground = NO;
+    cell.scrollable = YES;
+    cell.wraps = NO;
+    cell.usesSingleLineMode = YES;
+    cell.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    f.cell = cell;
     f.stringValue = [NSString stringWithUTF8String:value.c_str()] ?: @"";
     f.placeholderString = placeholder;
     f.lineBreakMode = NSLineBreakByTruncatingMiddle;
     f.font = FieldFont();
     f.controlSize = NSControlSizeSmall;
+    f.bezeled = NO;
+    f.drawsBackground = NO;
+    f.textColor = [NSColor colorWithWhite:1.0 alpha:0.90];
+    f.focusRingType = NSFocusRingTypeExterior;
+    f.wantsLayer = YES;
+    f.layer.backgroundColor = Rr3FieldColor().CGColor;
+    f.layer.cornerRadius = 5.0;
+    f.layer.borderWidth = 1.0;
+    f.layer.borderColor = Rr3FieldBorderColor().CGColor;
     [f setEditable:YES];
     [f setSelectable:YES];
     return f;
@@ -569,14 +881,57 @@ static std::string PopupKey(NSPopUpButton* popup) {
     }
 }
 
-- (NSSlider*)sliderAt:(CGFloat)x y:(CGFloat)y width:(CGFloat)w
-                   min:(double)minValue max:(double)maxValue value:(double)value {
+- (void)refreshSliderValue:(NSSlider*)slider {
+    if (!_sliderValueLabels) return;
+    NSTextField* label = _sliderValueLabels[slider.identifier];
+    if (!label) return;
+    const double v = slider.doubleValue;
+    const NSString* key = slider.identifier;
+    if ([key isEqualToString:@"fov"]) {
+        label.stringValue = [NSString stringWithFormat:@"%.0f°", v];
+    } else if ([key isEqualToString:@"sharpen"]) {
+        label.stringValue = [NSString stringWithFormat:@"%.0f%%", v * 100.0];
+    } else if ([key isEqualToString:@"gamma"] || [key isEqualToString:@"contrast"] ||
+               [key isEqualToString:@"vibrance"]) {
+        label.stringValue = [NSString stringWithFormat:@"%.1f", v];
+    } else if ([key isEqualToString:@"deadzone"]) {
+        label.stringValue = [NSString stringWithFormat:@"%.0f%%", v * 100.0];
+    } else {
+        label.stringValue = [NSString stringWithFormat:@"%.0f%%", v * 100.0];
+    }
+}
+
+- (void)sliderChanged:(NSSlider*)sender {
+    [self refreshSliderValue:sender];
+}
+
+- (NSSlider*)sliderIn:(NSView*)parent
+                    x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w
+                  min:(double)minValue max:(double)maxValue value:(double)value
+                  key:(NSString*)key valueX:(CGFloat)valueX valueWidth:(CGFloat)valueWidth {
     NSSlider* slider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, w, 20)];
     slider.minValue = minValue;
     slider.maxValue = maxValue;
     slider.doubleValue = value;
     slider.continuous = YES;
     slider.controlSize = NSControlSizeSmall;
+    slider.identifier = key;
+    slider.target = self;
+    slider.action = @selector(sliderChanged:);
+    if ([slider respondsToSelector:@selector(setTrackFillColor:)]) {
+        slider.trackFillColor = Rr3AccentColor();
+    }
+    [parent addSubview:slider];
+
+    if (!_sliderValueLabels) _sliderValueLabels = [NSMutableDictionary dictionary];
+    NSTextField* label = [NSTextField labelWithString:@""];
+    label.font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium];
+    label.textColor = [NSColor colorWithWhite:1.0 alpha:0.62];
+    label.alignment = NSTextAlignmentRight;
+    label.frame = NSMakeRect(valueX, y + 2, valueWidth, 16);
+    [parent addSubview:label];
+    _sliderValueLabels[key] = label;
+    [self refreshSliderValue:slider];
     return slider;
 }
 
@@ -615,6 +970,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
         }
     }
     [_versionPopup selectItemAtIndex:selected];
+    _versionPopup.toolTip = _versionPopup.titleOfSelectedItem;
 }
 
 - (void)applyVersionAtIndex:(NSInteger)index {
@@ -627,6 +983,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
 
 - (void)versionChanged:(id)sender {
     [self applyVersionAtIndex:_versionPopup.indexOfSelectedItem];
+    _versionPopup.toolTip = _versionPopup.titleOfSelectedItem;
 }
 
 - (void)newVersion:(id)sender {
@@ -739,10 +1096,30 @@ static std::string PopupKey(NSPopUpButton* popup) {
 }
 
 - (void)buildWindow {
-    const CGFloat windowW = kWindowWidth;
-    const CGFloat visibleH = [NSScreen mainScreen].visibleFrame.size.height;
-    const CGFloat windowH = std::min<CGFloat>(kWindowHeight,
-                                              std::max<CGFloat>(620.0, visibleH - 40.0));
+    // Always open maximised inside the usable screen area: menu bar and Dock stay
+    // visible, and this is a normal window rather than a fullscreen space. The
+    // environment override lets the layout check exercise laptop-sized screens on
+    // a larger desktop without touching the real display.
+    NSRect usable = [NSScreen mainScreen].visibleFrame;
+    CGFloat windowW = usable.size.width;
+    CGFloat windowH = usable.size.height;
+    if (windowW < 1000.0 || windowH < 620.0) {
+        windowW = kDesignWindowWidth;
+        windowH = kDesignDocumentHeight + kFooterHeight;
+    }
+    if (const char* requested = std::getenv("RR3_LAUNCHER_WINDOW_SIZE")) {
+        double requestedW = 0.0;
+        double requestedH = 0.0;
+        if (std::sscanf(requested, "%lfx%lf", &requestedW, &requestedH) == 2 &&
+            requestedW >= 800.0 && requestedH >= 600.0) {
+            windowW = static_cast<CGFloat>(requestedW);
+            windowH = static_cast<CGFloat>(requestedH);
+        }
+    }
+    if (windowW != usable.size.width || windowH != usable.size.height) {
+        usable = NSMakeRect(NSMidX(usable) - windowW / 2.0,
+                            NSMaxY(usable) - windowH, windowW, windowH);
+    }
 
     _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, windowW, windowH)
                                           styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -757,26 +1134,64 @@ static std::string PopupKey(NSPopUpButton* popup) {
     _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     _window.delegate = self;
     _window.releasedWhenClosed = NO;
-    [_window center];
+    // No green-button fullscreen: the window is already sized to the usable screen.
+    _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenNone;
+    [_window setFrame:usable display:NO];
 
     Rr3RootView* rootView = [[Rr3RootView alloc] initWithFrame:NSMakeRect(0, 0, windowW, windowH)];
     _window.contentView = rootView;
 
-    const CGFloat documentH = 794.0;
+    // Fit the design document into the viewport. Normally the maximised window is
+    // taller than 794 pt and the layout runs at 1.0; on short displays it scales
+    // down uniformly, so no control is ever clipped or hidden behind a scrollbar.
+    const CGFloat viewportH = windowH - kFooterHeight;
+    // Scale to fit both dimensions: a short display must not squeeze the fixed-width
+    // control rows into their cards. Width only limits very small windows.
+    const CGFloat layoutScale = std::min<CGFloat>(
+        1.0, std::min<CGFloat>(viewportH / kDesignDocumentHeight,
+                               windowW / kDesignWindowWidth));
+    const CGFloat layoutW = windowW / layoutScale;
+    const CGFloat documentH =
+        std::max<CGFloat>(kDesignDocumentHeight, viewportH / layoutScale);
+    _layoutScale = layoutScale;
+
+    const CGFloat rightW = std::min<CGFloat>(
+        kMaxRightColumnWidth,
+        std::max<CGFloat>(kMinRightColumnWidth, layoutW * 0.32));
+    CGFloat leftW = std::min<CGFloat>(
+        kMaxLeftColumnWidth, layoutW - 2 * kMargin - kColumnGap - rightW);
+    // 692 pt is the width the four-control display rows need; the scale above keeps
+    // layoutW at 1200+, so this is a guard rather than a normal sizing step.
+    leftW = std::max<CGFloat>(leftW, 692.0);
+    const CGFloat contentW = leftW + kColumnGap + rightW;
+    const CGFloat contentX = std::max<CGFloat>(kMargin, (layoutW - contentW) / 2.0);
+    const CGFloat headerTextW = contentW - 104 - 304;
+
     Rr3TopDownView* content = [[Rr3TopDownView alloc] initWithFrame:
-        NSMakeRect(0, 0, kWindowWidth, documentH)];
+        NSMakeRect(0, 0, layoutW, documentH)];
     content.paintsBackground = NO;
     _layoutRoots = [NSMutableArray arrayWithObject:content];
 
     Rr3BackdropView* documentBackdrop = [[Rr3BackdropView alloc]
-        initWithFrame:NSMakeRect(0, 0, kWindowWidth, documentH)];
+        initWithFrame:NSMakeRect(0, 0, layoutW, documentH)];
     documentBackdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [content addSubview:documentBackdrop];
 
     NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:
-        NSMakeRect(0, kFooterHeight, windowW, windowH - kFooterHeight)];
-    scroll.hasVerticalScroller = YES;
+        NSMakeRect(0, kFooterHeight, windowW, viewportH)];
+    scroll.hasVerticalScroller = NO;
+    scroll.hasHorizontalScroller = NO;
     scroll.autohidesScrollers = YES;
+    scroll.allowsMagnification = YES;
+    scroll.minMagnification = layoutScale;
+    scroll.maxMagnification = layoutScale;
+    scroll.verticalScrollElasticity = NSScrollElasticityNone;
+    scroll.horizontalScrollElasticity = NSScrollElasticityNone;
+    // The window uses a full-size content view, so the blurred artwork must run
+    // under the transparent titlebar. NSScrollView otherwise insets its content by
+    // the titlebar height, which showed as a black strip above the header.
+    scroll.automaticallyAdjustsContentInsets = NO;
+    scroll.contentInsets = NSEdgeInsetsMake(0, 0, 0, 0);
     scroll.drawsBackground = NO;
     scroll.backgroundColor = [NSColor clearColor];
     scroll.contentView.drawsBackground = NO;
@@ -785,7 +1200,9 @@ static std::string PopupKey(NSPopUpButton* popup) {
     scroll.contentView.layer.backgroundColor = [NSColor clearColor].CGColor;
     scroll.borderType = NSNoBorder;
     scroll.documentView = content;
+    scroll.magnification = layoutScale;
     [rootView addSubview:scroll];
+    _scroll = scroll;
 
     Rr3FooterView* footer = [[Rr3FooterView alloc] initWithFrame:
         NSMakeRect(0, 0, windowW, kFooterHeight)];
@@ -793,7 +1210,9 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [_layoutRoots addObject:footer];
 
     // ---- Brand header -----------------------------------------------------
-    NSView* brand = [[NSView alloc] initWithFrame:NSMakeRect(kMargin, 24, 64, 64)];
+    // Header starts below the traffic lights; on a 1200-1280 pt window the brand icon
+    // would otherwise sit under the green titlebar button.
+    NSView* brand = [[NSView alloc] initWithFrame:NSMakeRect(contentX + kMargin, 32, 64, 64)];
     brand.wantsLayer = YES;
     brand.layer.backgroundColor = [NSColor colorWithSRGBRed:0.02 green:0.03 blue:0.05
                                                        alpha:1.0].CGColor;
@@ -837,27 +1256,29 @@ static std::string PopupKey(NSPopUpButton* popup) {
     titleLabel.attributedStringValue = titleText;
     titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     titleLabel.maximumNumberOfLines = 1;
-    titleLabel.frame = NSMakeRect(104, 34, 760, 38);
+    titleLabel.frame = NSMakeRect(contentX + 104, 42, headerTextW, 38);
     [content addSubview:titleLabel];
 
     [self addText:@"macOS Launcher  ·  Apple Silicon  ·  Dynarmic + ANGLE (Metal)"
              font:[NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium]
             color:[NSColor colorWithWhite:1.0 alpha:0.64]
-           toView:content x:104 y:74 width:760 lines:1];
+           toView:content x:contentX + 104 y:82 width:headerTextW lines:1];
 
     NSTextField* status = [NSTextField labelWithString:@"Checking game data…"];
     status.font = [NSFont systemFontOfSize:12.0];
-    status.lineBreakMode = NSLineBreakByTruncatingTail;
-    status.maximumNumberOfLines = 2;
+    status.lineBreakMode = NSLineBreakByWordWrapping;
+    // At the 1200 pt design width the "Not ready" sentence wraps to two lines, and
+    // refreshStatus adds the GPU/build/profile line underneath it: three lines total.
+    status.maximumNumberOfLines = 3;
     status.cell.wraps = YES;
-    status.frame = NSMakeRect(104, 96, 760, 32);
+    status.frame = NSMakeRect(contentX + 104, 104, headerTextW, 46);
     [content addSubview:status];
     _status = status;
 
     // The 1280×720 key art is sharp enough to show at native-ish scale, while
     // the blurred copy behind the cards keeps the controls readable.
     NSView* artFrame = [[NSView alloc] initWithFrame:
-        NSMakeRect(kWindowWidth - kMargin - 280, 28, 280, 158)];
+        NSMakeRect(contentX + contentW - 280, 36, 280, 158)];
     artFrame.wantsLayer = YES;
     artFrame.layer.backgroundColor = [NSColor colorWithSRGBRed:0.04 green:0.05 blue:0.07
                                                           alpha:1.0].CGColor;
@@ -879,47 +1300,75 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [artFrame addSubview:art];
 
     // ---- Columns ----------------------------------------------------------
-    const CGFloat leftX = kMargin;
-    const CGFloat rightX = leftX + kLeftColumnWidth + kColumnGap;
+    const CGFloat leftX = contentX;
+    const CGFloat rightX = leftX + leftW + kColumnGap;
     const CGFloat topY = 202.0;
 
     // ===== Game data ======================================================
-    const CGFloat dataH = 208.0;
+    const CGFloat dataH = 200.0;
     Rr3CardView* dataCard = [self addCard:@"GAME DATA" toView:content
-                                       x:leftX y:topY width:kLeftColumnWidth height:dataH];
+                                       x:leftX y:topY width:leftW height:dataH];
     NSView* dataInner = dataCard.content;
 
     const CGFloat labelW = 112.0;
     const CGFloat fieldX = 136.0;
     const CGFloat browseW = 86.0;
-    const CGFloat fieldW = kLeftColumnWidth - 16.0 - fieldX - 8.0 - browseW - 16.0;
+    const CGFloat getFilesW = 150.0;
+    const CGFloat getFilesX = leftW - 16.0 - getFilesW;
+    struct VersionAction {
+        NSString* title;
+        SEL action;
+        CGFloat width;
+        NSString* symbol;
+        NSInteger tone;
+    };
+    const VersionAction version_buttons[] = {
+        {@"New…", @selector(newVersion:), 70.0, @"plus", 0},
+        {@"Open", @selector(openVersion:), 70.0, @"folder", 1},
+        {@"Delete", @selector(deleteVersion:), 78.0, @"trash", 2},
+    };
+    const CGFloat versionActionGap = 6.0;
+    CGFloat versionButtonsW = 0.0;
+    for (const auto& b : version_buttons) versionButtonsW += b.width;
+    versionButtonsW += versionActionGap *
+        static_cast<CGFloat>(sizeof(version_buttons) / sizeof(version_buttons[0]) - 1);
+    // The version popup gives up width first so the download action can sit on
+    // the same row at every supported width.
+    const CGFloat versionPopupW = std::min<CGFloat>(
+        210.0, getFilesX - 10.0 - versionButtonsW - 8.0 - fieldX);
+    const CGFloat fieldW = leftW - 16.0 - fieldX - 8.0 - browseW - 16.0;
 
     [self addText:@"Game version" font:LabelFont() color:[NSColor labelColor] toView:dataInner
-                x:16 y:10 width:labelW lines:1];
-    _versionPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(fieldX, 6, 210, kRowHeight)
-                                                pullsDown:NO];
+                x:16 y:6 + kFieldLabelCenter width:labelW lines:1];
+    _versionPopup = MakePopup(NSMakeRect(fieldX, 6, versionPopupW, kRowHeight));
     StylePopup(_versionPopup);
     _versionPopup.target = self;
     _versionPopup.action = @selector(versionChanged:);
     [dataInner addSubview:_versionPopup];
 
-    struct { NSString* title; SEL action; CGFloat width; } version_buttons[] = {
-        {@"New…", @selector(newVersion:), 58.0},
-        {@"Open", @selector(openVersion:), 58.0},
-        {@"Delete", @selector(deleteVersion:), 66.0},
-    };
-    CGFloat versionButtonX = fieldX + 210 + 8;
+    CGFloat versionButtonX = fieldX + versionPopupW + 8;
     for (const auto& b : version_buttons) {
         NSButton* button = [NSButton buttonWithTitle:b.title target:self action:b.action];
         button.frame = NSMakeRect(versionButtonX, 6, b.width, kRowHeight);
         StyleButton(button, NO);
+        if (b.tone == 0) {
+            button.layer.backgroundColor = [Rr3AccentColor() colorWithAlphaComponent:0.16].CGColor;
+            button.layer.borderColor = [Rr3AccentColor() colorWithAlphaComponent:0.75].CGColor;
+        } else if (b.tone == 1) {
+            button.layer.backgroundColor = Rr3AccentColor().CGColor;
+            button.layer.borderColor = Rr3AccentColor().CGColor;
+        } else {
+            button.layer.backgroundColor = Rr3DangerColor().CGColor;
+            button.layer.borderColor = Rr3DangerColor().CGColor;
+        }
+        StyleButtonSymbol(button, b.symbol);
         [dataInner addSubview:button];
-        versionButtonX += b.width + 6;
+        versionButtonX += b.width + versionActionGap;
     }
 
     const CGFloat row2 = 40.0;
     [self addText:@"Data folder" font:LabelFont() color:[NSColor labelColor] toView:dataInner
-                x:16 y:row2 + 4 width:labelW lines:1];
+                x:16 y:row2 + kFieldLabelCenter width:labelW lines:1];
     _dataField = [self pathField:_cfg.readonly_files_dir
                     placeholder:@"…/com.ea.games.r3_row" x:fieldX y:row2 width:fieldW];
     [dataInner addSubview:_dataField];
@@ -930,7 +1379,7 @@ static std::string PopupKey(NSPopUpButton* popup) {
 
     const CGFloat row3 = 74.0;
     [self addText:@"APK (arm64-v8a)" font:LabelFont() color:[NSColor labelColor] toView:dataInner
-                x:16 y:row3 + 4 width:labelW lines:1];
+                x:16 y:row3 + kFieldLabelCenter width:labelW lines:1];
     _apkField = [self pathField:_cfg.apk_path
                    placeholder:@"…/Real Racing 3.apk" x:fieldX y:row3 width:fieldW];
     [dataInner addSubview:_apkField];
@@ -938,6 +1387,21 @@ static std::string PopupKey(NSPopUpButton* popup) {
     apkBrowse.frame = NSMakeRect(fieldX + fieldW + 8, row3, browseW, kRowHeight);
     StyleButton(apkBrowse, NO);
     [dataInner addSubview:apkBrowse];
+
+    NSString* const getFilesHelp =
+        @"Opens the APK + data pack download pages in your browser.";
+    NSButton* getFiles = [NSButton buttonWithTitle:@"Get game files…"
+                                            target:self
+                                            action:@selector(showGameFileLinks:)];
+    getFiles.frame = NSMakeRect(getFilesX, 6, getFilesW, kRowHeight);
+    getFiles.toolTip = getFilesHelp;
+    StyleButton(getFiles, YES);
+    StyleButtonSymbol(getFiles, @"arrow.down.circle");
+    [dataInner addSubview:getFiles];
+    [self addText:getFilesHelp
+             font:[NSFont systemFontOfSize:10.5]
+            color:[NSColor colorWithWhite:1.0 alpha:0.50]
+           toView:dataInner x:16 y:143 width:leftW - 32 lines:1];
 
     const CGFloat actionsY = 110.0;
     struct { NSString* title; SEL action; CGFloat width; } buttons[] = {
@@ -948,72 +1412,73 @@ static std::string PopupKey(NSPopUpButton* popup) {
         {@"Open saves folder", @selector(openSaves:), 124.0},
         {@"Clear data…", @selector(clearData:), 100.0},
     };
+    CGFloat actionBaseWidth = 0.0;
+    for (const auto& b : buttons) actionBaseWidth += b.width;
+    const CGFloat actionGap = 6.0;
+    const CGFloat actionExtra = std::max<CGFloat>(
+        0.0, leftW - 32.0 - (actionBaseWidth + actionGap * 5.0));
+    const CGFloat actionGrow = actionExtra / 6.0;
     CGFloat buttonX = 16.0;
     for (const auto& b : buttons) {
         NSButton* button = [NSButton buttonWithTitle:b.title target:self action:b.action];
-        button.frame = NSMakeRect(buttonX, actionsY, b.width, 28);
+        button.frame = NSMakeRect(buttonX, actionsY, b.width + actionGrow, 28);
         StyleButton(button, NO);
         [dataInner addSubview:button];
-        buttonX += b.width + 6;
+        buttonX += b.width + actionGrow + actionGap;
     }
 
-    const CGFloat filesY = 148.0;
-    NSButton* getFiles = [NSButton buttonWithTitle:@"Get game files…"
-                                            target:self
-                                            action:@selector(showGameFileLinks:)];
-    getFiles.frame = NSMakeRect(16, filesY, 140, 26);
-    StyleButton(getFiles, NO);
-    [dataInner addSubview:getFiles];
-    [self addText:@"Opens the APK + data pack download pages in your browser"
-             font:[NSFont systemFontOfSize:10.5]
-            color:[NSColor colorWithWhite:1.0 alpha:0.50]
-           toView:dataInner x:166 y:filesY + 6 width:510 lines:1];
 
     // ===== Display & graphics =============================================
     const CGFloat displayY = topY + dataH + kSectionGap;
     const CGFloat displayH = 178.0;
     Rr3CardView* displayCard = [self addCard:@"DISPLAY & GRAPHICS" toView:content
-                                          x:leftX y:displayY width:kLeftColumnWidth height:displayH];
+                                          x:leftX y:displayY width:leftW height:displayH];
     NSView* displayInner = displayCard.content;
 
+    // Three equal, centered columns keep every row on the same grid instead of
+    // scattering groups toward the card edges on wide windows.
+    const CGFloat displayColGap = 12.0;
+    const CGFloat displayColW = (leftW - 32.0 - 2.0 * displayColGap) / 3.0;
+    const CGFloat displayCol2 = 16.0 + displayColW + displayColGap;
+    const CGFloat displayCol3 = displayCol2 + displayColW + displayColGap;
     const CGFloat disp1 = 6.0;
+    const CGFloat disp2 = 38.0;
+    // Row three starts below the online-mode hint, so the hint belongs to its
+    // checkbox instead of floating beside Motion blur.
+    const CGFloat disp3 = 70.0;
     [self addText:@"Window mode" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:16 y:disp1 + 4 width:84 lines:1];
-    _modePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, disp1, 112, kRowHeight)
-                                             pullsDown:NO];
+                x:16 y:disp1 + kFieldLabelCenter width:88 lines:1];
+    _modePopup = MakePopup(NSMakeRect(108, disp1, 104, kRowHeight));
     [_modePopup addItemsWithTitles:@[ @"Windowed", @"Borderless", @"Fullscreen" ]];
     [_modePopup selectItemAtIndex:static_cast<NSInteger>(_cfg.window_mode)];
     StylePopup(_modePopup);
     [displayInner addSubview:_modePopup];
 
     [self addText:@"Quality" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:230 y:disp1 + 4 width:46 lines:1];
-    _qualityPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(280, disp1, 96, kRowHeight)
-                                                pullsDown:NO];
+                x:displayCol2 y:disp1 + kFieldLabelCenter width:46 lines:1];
+    _qualityPopup = MakePopup(NSMakeRect(displayCol2 + 50.0, disp1, 90, kRowHeight));
     [_qualityPopup addItemsWithTitles:@[ @"Low", @"Medium", @"High", @"Ultra" ]];
     [_qualityPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.quality_preset)];
     StylePopup(_qualityPopup);
     [displayInner addSubview:_qualityPopup];
 
     _vsyncCheck = [NSButton checkboxWithTitle:@"V-Sync" target:nil action:nil];
-    _vsyncCheck.frame = NSMakeRect(390, disp1, 80, kRowHeight);
+    _vsyncCheck.frame = NSMakeRect(displayCol3, disp1, 80, kRowHeight);
     _vsyncCheck.state = _cfg.vsync ? NSControlStateValueOn : NSControlStateValueOff;
     _vsyncCheck.controlSize = NSControlSizeSmall;
     [displayInner addSubview:_vsyncCheck];
 
     _verboseCheck = [NSButton checkboxWithTitle:@"Verbose logs" target:nil action:nil];
-    _verboseCheck.frame = NSMakeRect(474, disp1, 120, kRowHeight);
+    _verboseCheck.frame = NSMakeRect(displayCol3 + 88.0, disp1, 120, kRowHeight);
     _verboseCheck.state = _cfg.verbose_logs ? NSControlStateValueOn : NSControlStateValueOff;
     _verboseCheck.controlSize = NSControlSizeSmall;
     [displayInner addSubview:_verboseCheck];
 
     // Window size, render scale, FPS cap and anisotropy already exist in PcConfig;
     // the launcher previously made users edit rr3_pc.ini to reach them.
-    const CGFloat disp2 = 38.0;
     [self addText:@"Window size" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:16 y:disp2 + 4 width:76 lines:1];
-    _sizePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(96, disp2, 130, kRowHeight)
-                                             pullsDown:NO];
+                x:16 y:disp2 + kFieldLabelCenter width:84 lines:1];
+    _sizePopup = MakePopup(NSMakeRect(104, disp2, 120, kRowHeight));
     struct SizeChoice { NSString* title; int w; int h; };
     static const SizeChoice kSizeChoices[] = {
         {@"Auto", 0, 0},
@@ -1045,9 +1510,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [displayInner addSubview:_sizePopup];
 
     [self addText:@"Scale" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:238 y:disp2 + 4 width:54 lines:1];
-    _renderScalePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(296, disp2, 78, kRowHeight)
-                                                    pullsDown:NO];
+                x:16 y:disp3 + kFieldLabelCenter width:40 lines:1];
+    _renderScalePopup = MakePopup(NSMakeRect(60, disp3, 70, kRowHeight));
     static const int kScalePercents[] = {50, 75, 100, 125, 150, 200};
     NSInteger scaleIndex = 2;
     for (int pct : kScalePercents) {
@@ -1071,9 +1535,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [displayInner addSubview:_renderScalePopup];
 
     [self addText:@"FPS cap" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:386 y:disp2 + 4 width:52 lines:1];
-    _fpsCapPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(442, disp2, 86, kRowHeight)
-                                               pullsDown:NO];
+                x:displayCol2 y:disp2 + kFieldLabelCenter width:54 lines:1];
+    _fpsCapPopup = MakePopup(NSMakeRect(displayCol2 + 58.0, disp2, 86, kRowHeight));
     static const int kFpsCaps[] = {0, 30, 60, 90, 120, 144, 240};
     NSInteger fpsIndex = 0;
     for (int cap : kFpsCaps) {
@@ -1088,9 +1551,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [displayInner addSubview:_fpsCapPopup];
 
     [self addText:@"Aniso" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:538 y:disp2 + 4 width:40 lines:1];
-    _anisoPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(582, disp2, 86, kRowHeight)
-                                             pullsDown:NO];
+                x:displayCol2 y:disp3 + kFieldLabelCenter width:40 lines:1];
+    _anisoPopup = MakePopup(NSMakeRect(displayCol2 + 44.0, disp3, 64, kRowHeight));
     static const int kAnisoLevels[] = {1, 2, 4, 8, 16};
     NSInteger anisoIndex = 4;
     for (int level : kAnisoLevels) {
@@ -1103,50 +1565,66 @@ static std::string PopupKey(NSPopUpButton* popup) {
     _anisoPopup.toolTip = @"Texture anisotropic filtering. 16× is sharpest on long road surfaces.";
     [displayInner addSubview:_anisoPopup];
 
-    const CGFloat disp3 = 70.0;
     _onlineCheck = [NSButton checkboxWithTitle:@"Online mode (Cloudcell)" target:nil action:nil];
-    _onlineCheck.frame = NSMakeRect(16, disp3, 180, kRowHeight);
+    _onlineCheck.frame = NSMakeRect(displayCol3, disp3, 200, kRowHeight);
     _onlineCheck.state = _cfg.online_mode ? NSControlStateValueOn : NSControlStateValueOff;
     _onlineCheck.controlSize = NSControlSizeSmall;
     _onlineCheck.toolTip = @"Enables cloud HTTP/sockets. Only needed for Project Resurrection online play.";
     [displayInner addSubview:_onlineCheck];
-    [self addText:@"Off keeps the port fully offline. Changes apply on Play."
+    [self addText:@"Unchecked keeps the port fully offline."
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.50]
-           toView:displayInner x:202 y:disp3 + 6 width:458 lines:1];
+           toView:displayInner x:displayCol3 y:disp3 + 32 width:206 lines:1];
 
-    const CGFloat disp4 = 100.0;
     [self addText:@"Motion blur" font:LabelFont() color:[NSColor labelColor] toView:displayInner
-                x:16 y:disp4 + 4 width:84 lines:1];
-    _blurPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(104, disp4, 112, kRowHeight)
-                                             pullsDown:NO];
+                x:displayCol3 y:disp2 + kFieldLabelCenter width:72 lines:1];
+    _blurPopup = MakePopup(NSMakeRect(displayCol3 + 76.0, disp2, 106, kRowHeight));
     [_blurPopup addItemsWithTitles:@[ @"Off", @"Low", @"Medium", @"High" ]];
     [_blurPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.motion_blur)];
     StylePopup(_blurPopup);
     _blurPopup.toolTip = @"Motion blur renders through single-sample targets, so MSAA is off while a level other than Off is selected.";
     [displayInner addSubview:_blurPopup];
-    [self addText:@"Single-sample velocity blur. MSAA is disabled while this is on."
-             font:[NSFont systemFontOfSize:10.5]
-            color:[NSColor colorWithWhite:1.0 alpha:0.50]
-           toView:displayInner x:228 y:disp4 + 6 width:448 lines:1];
-
     [self addText:@"F10 cycles window mode  ·  F11 fullscreen  ·  Esc pauses  ·  changes apply on Play"
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.44]
-           toView:displayInner x:16 y:132 width:660 lines:1];
+           toView:displayInner x:16 y:126 width:leftW - 32 lines:1];
 
     // ===== Post-processing ================================================
     const CGFloat postY = displayY + displayH + kSectionGap;
     const CGFloat postH = 170.0;
     Rr3CardView* postCard = [self addCard:@"POST-PROCESSING" toView:content
-                                       x:leftX y:postY width:kLeftColumnWidth height:postH];
+                                       x:leftX y:postY width:leftW height:postH];
     NSView* postInner = postCard.content;
 
+    // The five post-processing fields share one row. At the minimum window
+    // width the labels keep their full text and the popups absorb the rest;
+    // a wide window grows every field so the row fills the card like the
+    // reference layout instead of leaving a gap at the right edge.
     const CGFloat post1 = 4.0;
+    const CGFloat postLabelWidths[] = {78.0, 40.0, 58.0, 57.0, 94.0};
+    const CGFloat postPopupMinimums[] = {52.0, 50.0, 54.0, 72.0, 92.0};
+    const CGFloat postLabelPopupGap = 4.0;
+    const CGFloat postGroupGap = 2.0;
+    CGFloat postRequiredWidth = 16.0 + 16.0 + 4.0 * postGroupGap;
+    for (int i = 0; i < 5; ++i) {
+        postRequiredWidth += postLabelWidths[i] + postLabelPopupGap + postPopupMinimums[i];
+    }
+    const CGFloat postPopupGrow = std::max<CGFloat>(0.0, leftW - postRequiredWidth) / 5.0;
+    CGFloat postLabelX[5];
+    CGFloat postPopupX[5];
+    CGFloat postPopupWidth[5];
+    CGFloat postCursor = 16.0;
+    for (int i = 0; i < 5; ++i) {
+        postLabelX[i] = postCursor;
+        postCursor += postLabelWidths[i] + postLabelPopupGap;
+        postPopupX[i] = postCursor;
+        postPopupWidth[i] = postPopupMinimums[i] + postPopupGrow;
+        postCursor += postPopupWidth[i] + postGroupGap;
+    }
+
     [self addText:@"Anti-aliasing" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:16 y:post1 + 4 width:78 lines:1];
-    _aaPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(98, post1, 90, kRowHeight)
-                                            pullsDown:NO];
+                x:postLabelX[0] y:post1 + 4 width:postLabelWidths[0] lines:1];
+    _aaPopup = MakePopup(NSMakeRect(postPopupX[0], post1, postPopupWidth[0], kRowHeight));
     [_aaPopup addItemsWithTitles:@[ @"Off", @"FXAA", @"SMAA" ]];
     [_aaPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.aa_mode)];
     StylePopup(_aaPopup);
@@ -1154,9 +1632,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [postInner addSubview:_aaPopup];
 
     [self addText:@"MSAA" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:200 y:post1 + 4 width:38 lines:1];
-    _msaaPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(242, post1, 62, kRowHeight)
-                                             pullsDown:NO];
+                x:postLabelX[1] y:post1 + 4 width:postLabelWidths[1] lines:1];
+    _msaaPopup = MakePopup(NSMakeRect(postPopupX[1], post1, postPopupWidth[1], kRowHeight));
     [_msaaPopup addItemsWithTitles:@[ @"Off", @"2x", @"4x", @"8x" ]];
     const int msaa_values[] = {0, 2, 4, 8};
     NSInteger msaa_idx = 0;
@@ -1169,9 +1646,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [postInner addSubview:_msaaPopup];
 
     [self addText:@"Tonemap" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:320 y:post1 + 4 width:58 lines:1];
-    _tonemapPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(382, post1, 90, kRowHeight)
-                                                pullsDown:NO];
+                x:postLabelX[2] y:post1 + 4 width:postLabelWidths[2] lines:1];
+    _tonemapPopup = MakePopup(NSMakeRect(postPopupX[2], post1, postPopupWidth[2], kRowHeight));
     [_tonemapPopup addItemsWithTitles:@[ @"Off", @"ACES", @"Filmic" ]];
     [_tonemapPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.tonemap)];
     StylePopup(_tonemapPopup);
@@ -1179,159 +1655,190 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [postInner addSubview:_tonemapPopup];
 
     [self addText:@"Upscaler" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:488 y:post1 + 4 width:62 lines:1];
-    _scalingPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(554, post1, 118, kRowHeight)
-                                                pullsDown:NO];
+                x:postLabelX[3] y:post1 + 4 width:postLabelWidths[3] lines:1];
+    _scalingPopup = MakePopup(NSMakeRect(postPopupX[3], post1, postPopupWidth[3], kRowHeight));
     [_scalingPopup addItemsWithTitles:@[ @"Bilinear", @"Bicubic", @"Lanczos", @"FSR", @"Nearest" ]];
     [_scalingPopup selectItemAtIndex:static_cast<NSInteger>(_cfg.scaling_filter)];
     StylePopup(_scalingPopup);
     _scalingPopup.toolTip = @"Filter used when the render resolution differs from the window size.";
     [postInner addSubview:_scalingPopup];
 
-    const CGFloat post2 = 38.0;
     [self addText:@"Texture upscale" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:16 y:post2 + 4 width:100 lines:1];
-    _upscalePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(120, post2, 118, kRowHeight)
-                                                pullsDown:NO];
+                x:postLabelX[4] y:post1 + 4 width:postLabelWidths[4] lines:1];
+    _upscalePopup = MakePopup(NSMakeRect(postPopupX[4], post1, postPopupWidth[4], kRowHeight));
     [_upscalePopup addItemsWithTitles:@[ @"Off", @"Sharpen 1x", @"2x Crisp", @"2x Smooth", @"2x xBR" ]];
     [_upscalePopup selectItemAtIndex:static_cast<NSInteger>(_cfg.texture_upscale)];
     StylePopup(_upscalePopup);
     _upscalePopup.toolTip = @"Optional GPU texture upscale for low-resolution packs.";
     [postInner addSubview:_upscalePopup];
 
+    const CGFloat post2 = 38.0;
     [self addText:@"FOV" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:250 y:post2 + 4 width:28 lines:1];
-    _fovSlider = [self sliderAt:282 y:post2 width:145 min:70.0 max:150.0
-                          value:static_cast<double>(_cfg.camera_fov)];
+                x:16 y:post2 + 4 width:28 lines:1];
+    _fovSlider = [self sliderIn:postInner x:48 y:post2 width:100
+                            min:70.0 max:150.0 value:static_cast<double>(_cfg.camera_fov)
+                            key:@"fov" valueX:152 valueWidth:44];
     _fovSlider.toolTip = @"Race camera field of view (70–150 degrees).";
-    [postInner addSubview:_fovSlider];
 
     [self addText:@"Sharpening" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:443 y:post2 + 4 width:72 lines:1];
-    _sharpenSlider = [self sliderAt:519 y:post2 width:141 min:0.0 max:1.0
-                              value:static_cast<double>(_cfg.sharpen)];
+                x:206 y:post2 + 4 width:72 lines:1];
+    _sharpenSlider = [self sliderIn:postInner x:282 y:post2 width:106
+                                min:0.0 max:1.0 value:static_cast<double>(_cfg.sharpen)
+                                key:@"sharpen" valueX:392 valueWidth:44];
     _sharpenSlider.toolTip = @"CAS/RCAS sharpening strength.";
-    [postInner addSubview:_sharpenSlider];
 
     const CGFloat post3 = 72.0;
     [self addText:@"Gamma" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:16 y:post3 + 4 width:50 lines:1];
-    _gammaSlider = [self sliderAt:70 y:post3 width:114 min:0.50 max:1.80
-                           value:static_cast<double>(_cfg.gamma)];
+                x:16 y:post3 + 4 width:48 lines:1];
+    _gammaSlider = [self sliderIn:postInner x:68 y:post3 width:90
+                              min:0.50 max:1.80 value:static_cast<double>(_cfg.gamma)
+                              key:@"gamma" valueX:162 valueWidth:40];
     _gammaSlider.toolTip = @"Output gamma (0.50–1.80; 1.00 is neutral).";
-    [postInner addSubview:_gammaSlider];
 
     [self addText:@"Contrast" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:196 y:post3 + 4 width:54 lines:1];
-    _contrastSlider = [self sliderAt:254 y:post3 width:120 min:0.50 max:1.50
-                              value:static_cast<double>(_cfg.contrast)];
+                x:210 y:post3 + 4 width:56 lines:1];
+    _contrastSlider = [self sliderIn:postInner x:270 y:post3 width:96
+                                 min:0.50 max:1.50 value:static_cast<double>(_cfg.contrast)
+                                 key:@"contrast" valueX:370 valueWidth:40];
     _contrastSlider.toolTip = @"Output contrast (0.50–1.50; 1.00 is neutral).";
-    [postInner addSubview:_contrastSlider];
 
     [self addText:@"Vibrance" font:LabelFont() color:[NSColor labelColor] toView:postInner
-                x:390 y:post3 + 4 width:56 lines:1];
-    _vibranceSlider = [self sliderAt:450 y:post3 width:130 min:-0.50 max:1.0
-                              value:static_cast<double>(_cfg.vibrance)];
+                x:420 y:post3 + 4 width:56 lines:1];
+    _vibranceSlider = [self sliderIn:postInner x:480 y:post3 width:96
+                                 min:-0.50 max:1.0 value:static_cast<double>(_cfg.vibrance)
+                                 key:@"vibrance" valueX:580 valueWidth:48];
     _vibranceSlider.toolTip = @"Boosts muted colours without tinting neutrals (-0.50–1.00).";
-    [postInner addSubview:_vibranceSlider];
 
     [self addText:@"MSAA is disabled while motion blur is on  ·  adjustments apply when you press Play."
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.44]
-           toView:postInner x:16 y:106 width:660 lines:1];
+           toView:postInner x:16 y:106 width:leftW - 32 lines:1];
 
     // ===== Controls =======================================================
-    const CGFloat controlsH = 224.0;
+    const CGFloat controlsH = 268.0;
     Rr3CardView* controlsCard = [self addCard:@"CONTROLS" toView:content
-                                          x:rightX y:topY width:kRightColumnWidth height:controlsH];
+                                          x:rightX y:topY width:rightW height:controlsH];
     NSView* controlsInner = controlsCard.content;
     _keyPriPopups = [NSMutableArray array];
     _keySecPopups = [NSMutableArray array];
 
+    const NSInteger keyRowCount = static_cast<NSInteger>(sizeof(kKeyBindingRows) / sizeof(kKeyBindingRows[0]));
+    const CGFloat keyTableWidth = rightW - 32.0;
+    const CGFloat keyTableX = 16.0;
+    const Rr3KeyTableGeometry keyGeometry = Rr3KeyTableGeometryForWidth(keyTableWidth);
+    NSImageView* keyTable = [[NSImageView alloc] initWithFrame:
+        NSMakeRect(keyTableX, 0, keyTableWidth, kKeyTableHeight)];
+    keyTable.tag = kKeyTableTag;
+    keyTable.image = Rr3KeyTableImage(keyRowCount, keyTableWidth);
+    keyTable.imageScaling = NSImageScaleAxesIndependently;
+    [controlsInner addSubview:keyTable];
+
     [self addText:@"Action" font:[NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold]
             color:[NSColor colorWithWhite:1.0 alpha:0.50] toView:controlsInner
-                x:16 y:2 width:82 lines:1];
+                x:keyTableX + 16.0 y:5 width:82 lines:1];
     [self addText:@"Primary" font:[NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold]
             color:[NSColor colorWithWhite:1.0 alpha:0.50] toView:controlsInner
-                x:102 y:2 width:124 lines:1];
+                x:keyTableX + keyGeometry.primaryX + 12.0 y:5 width:keyGeometry.primaryWidth - 12.0 lines:1];
     [self addText:@"Secondary" font:[NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold]
             color:[NSColor colorWithWhite:1.0 alpha:0.50] toView:controlsInner
-                x:232 y:2 width:124 lines:1];
+                x:keyTableX + keyGeometry.secondaryX + 12.0 y:5 width:keyGeometry.secondaryWidth - 12.0 lines:1];
 
-    CGFloat keyRowY = 22.0;
+    CGFloat keyRowY = kKeyTableHeaderHeight;
     for (const KeyBindingRow& row : kKeyBindingRows) {
         [self addText:[NSString stringWithUTF8String:row.label] font:LabelFont()
                 color:[NSColor labelColor] toView:controlsInner
-                    x:16 y:keyRowY + 4 width:82 lines:1];
-        NSPopUpButton* pri = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(102, keyRowY, 124, 22)
-                                                        pullsDown:NO];
+                    x:keyTableX + 16.0 y:keyRowY + 6 width:80 lines:1];
+        Rr3PopupButton* pri = MakePopup(NSMakeRect(keyTableX + keyGeometry.primaryX + 4.0,
+                                                   keyRowY + 2.0,
+                                                   keyGeometry.primaryWidth - 8.0, 24));
+        pri.flat = YES;
         [pri addItemsWithTitles:KeyChoices()];
         SelectKey(pri, _cfg.*(row.primary));
         StylePopup(pri);
         [controlsInner addSubview:pri];
         [_keyPriPopups addObject:pri];
 
-        NSPopUpButton* sec = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(232, keyRowY, 124, 22)
-                                                        pullsDown:NO];
+        Rr3PopupButton* sec = MakePopup(NSMakeRect(keyTableX + keyGeometry.secondaryX + 4.0,
+                                                   keyRowY + 2.0,
+                                                   keyGeometry.secondaryWidth - 8.0, 24));
+        sec.flat = YES;
         [sec addItemsWithTitles:KeyChoices()];
         SelectKey(sec, _cfg.*(row.secondary));
         StylePopup(sec);
         [controlsInner addSubview:sec];
         [_keySecPopups addObject:sec];
 
-        keyRowY += 22.0;
+        keyRowY += kKeyTableRowHeight;
     }
 
     [self addText:@"Delete/Backspace clears a binding in-game. Changes are saved on Play."
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.44]
-           toView:controlsInner x:16 y:180 width:398 lines:1];
+           toView:controlsInner x:16 y:224 width:keyTableWidth lines:1];
 
     // ===== Gamepad & mouse =================================================
     const CGFloat extrasY = topY + controlsH + kSectionGap;
-    const CGFloat extrasH = 160.0;
+    const CGFloat extrasH = 174.0;
     Rr3CardView* extrasCard = [self addCard:@"GAMEPAD & MOUSE" toView:content
-                                        x:rightX y:extrasY width:kRightColumnWidth height:extrasH];
+                                        x:rightX y:extrasY width:rightW height:extrasH];
     NSView* extrasInner = extrasCard.content;
 
+    const CGFloat extrasContentW = rightW - 32.0;
+    const CGFloat mouseX = extrasContentW * 0.56;
+    const CGFloat mouseValueX = extrasContentW - 60.0;
+    const CGFloat mouseSliderW = mouseValueX - mouseX - 8.0;
+    const CGFloat mouseRightW = extrasContentW - mouseX - 4.0;
+    [self addText:@"Gamepad" font:[NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold]
+            color:[NSColor colorWithWhite:1.0 alpha:0.78] toView:extrasInner
+                x:16 y:2 width:170 lines:1];
+    [self addText:@"Mouse" font:[NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold]
+            color:[NSColor colorWithWhite:1.0 alpha:0.78] toView:extrasInner
+                x:mouseX y:2 width:mouseRightW lines:1];
+
+    NSView* splitDivider = [[NSView alloc] initWithFrame:
+        NSMakeRect(mouseX - 10.0, 2, 1, 120)];
+    splitDivider.wantsLayer = YES;
+    splitDivider.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.10].CGColor;
+    [extrasInner addSubview:splitDivider];
+
     _rumbleCheck = [NSButton checkboxWithTitle:@"Gamepad rumble" target:nil action:nil];
-    _rumbleCheck.frame = NSMakeRect(16, 4, 146, kRowHeight);
+    _rumbleCheck.frame = NSMakeRect(16, 22, 170, 24);
     _rumbleCheck.state = _cfg.gamepad_rumble ? NSControlStateValueOn : NSControlStateValueOff;
     _rumbleCheck.controlSize = NSControlSizeSmall;
     [extrasInner addSubview:_rumbleCheck];
 
     [self addText:@"Strength" font:LabelFont() color:[NSColor labelColor] toView:extrasInner
-                x:172 y:9 width:54 lines:1];
-    _rumbleSlider = [self sliderAt:230 y:6 width:92 min:0.0 max:1.0
-                             value:_cfg.gamepad_rumble_strength];
-    [extrasInner addSubview:_rumbleSlider];
+                x:16 y:50 width:54 lines:1];
+    _rumbleSlider = [self sliderIn:extrasInner x:74 y:46 width:86
+                               min:0.0 max:1.0 value:_cfg.gamepad_rumble_strength
+                               key:@"rumble" valueX:166 valueWidth:32];
 
     [self addText:@"Dead zone" font:LabelFont() color:[NSColor labelColor] toView:extrasInner
-                x:16 y:39 width:64 lines:1];
-    _deadzoneSlider = [self sliderAt:84 y:36 width:90 min:0.0 max:0.40
-                               value:_cfg.gamepad_deadzone];
-    [extrasInner addSubview:_deadzoneSlider];
+                x:16 y:76 width:66 lines:1];
+    _deadzoneSlider = [self sliderIn:extrasInner x:88 y:72 width:72
+                                 min:0.0 max:0.40 value:_cfg.gamepad_deadzone
+                                 key:@"deadzone" valueX:166 valueWidth:32];
 
     [self addText:@"Pad sensitivity" font:LabelFont() color:[NSColor labelColor] toView:extrasInner
-                x:184 y:39 width:86 lines:1];
-    _padSensSlider = [self sliderAt:274 y:36 width:90 min:0.5 max:2.5
-                              value:_cfg.gamepad_sensitivity];
-    [extrasInner addSubview:_padSensSlider];
+                x:16 y:102 width:90 lines:1];
+    _padSensSlider = [self sliderIn:extrasInner x:112 y:98 width:48
+                                min:0.5 max:2.5 value:_cfg.gamepad_sensitivity
+                                key:@"pad" valueX:166 valueWidth:32];
 
     [self addText:@"Mouse sensitivity" font:LabelFont() color:[NSColor labelColor] toView:extrasInner
-                x:16 y:69 width:108 lines:1];
-    _mouseSensSlider = [self sliderAt:128 y:66 width:90 min:0.2 max:3.0
-                                value:_cfg.mouse_steer_sensitivity];
-    [extrasInner addSubview:_mouseSensSlider];
+                x:mouseX y:26 width:mouseRightW lines:1];
+    _mouseSensSlider = [self sliderIn:extrasInner x:mouseX y:48 width:mouseSliderW
+                                  min:0.2 max:3.0 value:_cfg.mouse_steer_sensitivity
+                                  key:@"mouse" valueX:mouseValueX valueWidth:44];
 
     _mouseSteerCheck = [NSButton checkboxWithTitle:@"Mouse steering" target:nil action:nil];
-    _mouseSteerCheck.frame = NSMakeRect(232, 64, 140, kRowHeight);
+    _mouseSteerCheck.frame = NSMakeRect(mouseX, 72, mouseRightW, 24);
     _mouseSteerCheck.state = _cfg.mouse_steering ? NSControlStateValueOn : NSControlStateValueOff;
     _mouseSteerCheck.controlSize = NSControlSizeSmall;
     [extrasInner addSubview:_mouseSteerCheck];
 
     _wheelScrollCheck = [NSButton checkboxWithTitle:@"Mouse wheel scrolls menus" target:nil action:nil];
-    _wheelScrollCheck.frame = NSMakeRect(16, 94, 240, kRowHeight);
+    _wheelScrollCheck.frame = NSMakeRect(mouseX, 98, mouseRightW, 24);
     _wheelScrollCheck.state = _cfg.mouse_wheel_scroll ? NSControlStateValueOn : NSControlStateValueOff;
     _wheelScrollCheck.controlSize = NSControlSizeSmall;
     [extrasInner addSubview:_wheelScrollCheck];
@@ -1339,23 +1846,23 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [self addText:@"M or middle click toggles mouse steering in-game. Rumble needs a haptic pad."
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.44]
-           toView:extrasInner x:16 y:118 width:398 lines:1];
+           toView:extrasInner x:16 y:126 width:extrasContentW lines:1];
 
     // ===== About & credits ================================================
     const CGFloat aboutY = extrasY + extrasH + kSectionGap;
     const CGFloat aboutH = 110.0;
     Rr3CardView* aboutCard = [self addCard:@"ABOUT & CREDITS" toView:content
-                                        x:rightX y:aboutY width:kRightColumnWidth height:aboutH];
+                                        x:rightX y:aboutY width:rightW height:aboutH];
     NSView* aboutInner = aboutCard.content;
 
     [self addText:@"macOS port by RegorTheDodger · built on PythonnXD's PC port · GPL-3.0"
              font:[NSFont systemFontOfSize:10.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.50]
-           toView:aboutInner x:16 y:0 width:398 lines:1];
+           toView:aboutInner x:16 y:0 width:rightW - 32.0 lines:1];
     [self addText:@"Key art © EA / Firemonkeys, via Wikipedia."
              font:[NSFont systemFontOfSize:9.5]
             color:[NSColor colorWithWhite:1.0 alpha:0.36]
-           toView:aboutInner x:16 y:14 width:398 lines:1];
+           toView:aboutInner x:16 y:14 width:rightW - 32.0 lines:1];
 
     _autoUpdateCheck = [NSButton checkboxWithTitle:@"Check for updates at launch"
                                             target:nil action:nil];
@@ -1385,20 +1892,25 @@ static std::string PopupKey(NSPopUpButton* popup) {
             color:[NSColor colorWithWhite:1.0 alpha:0.54]
            toView:footer x:kMargin y:19 width:300 lines:1];
 
+    // Footer actions follow the right edge of the maximised window instead of
+    // staying at their 1200 pt positions.
+    const CGFloat quitX = windowW - kMargin - 140;
+    const CGFloat playX = quitX - 150;
+    const CGFloat quitGameX = playX - 120;
     NSButton* quit = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitTapped:)];
-    quit.frame = NSMakeRect(1030, 11, 140, 30);
+    quit.frame = NSMakeRect(quitX, 11, 140, 30);
     StyleDangerButton(quit);
     [footer addSubview:quit];
 
     NSButton* quitGame = [NSButton buttonWithTitle:@"Quit Game" target:self action:@selector(quitGameTapped:)];
-    quitGame.frame = NSMakeRect(760, 11, 110, 30);
+    quitGame.frame = NSMakeRect(quitGameX, 11, 110, 30);
     StyleButton(quitGame, NO);
     quitGame.hidden = YES;
     [footer addSubview:quitGame];
     _quitGameButton = quitGame;
 
     NSButton* play = [NSButton buttonWithTitle:@"Play" target:self action:@selector(playTapped:)];
-    play.frame = NSMakeRect(880, 11, 140, 30);
+    play.frame = NSMakeRect(playX, 11, 140, 30);
     StyleButton(play, YES);
     play.keyEquivalent = @"\r";
     [footer addSubview:play];
@@ -1446,6 +1958,54 @@ static std::string PopupKey(NSPopUpButton* popup) {
 // verify the layout without a human looking at the window.
 - (int)dumpLayout {
     int problems = 0;
+    const NSRect windowBounds = _window.contentView.bounds;
+    const CGFloat viewportH = windowBounds.size.height - kFooterHeight;
+    if (_status) {
+        const CGFloat needed = TextHeight(_status.stringValue, _status.font,
+                                         _status.frame.size.width, 0);
+        if (needed > _status.frame.size.height + 0.5) {
+            std::printf("[layout] TEXT CLIPPED: status needs %.0f pt, frame is %.0f pt\n",
+                        needed, _status.frame.size.height);
+            problems++;
+        }
+    }
+    std::printf("[layout] window %.0fx%.0f  viewport %.0fx%.0f  scale %.3f\n",
+                windowBounds.size.width, windowBounds.size.height, windowBounds.size.width,
+                viewportH, _layoutScale);
+    // The titlebar is transparent and the artwork must reach the window's top edge;
+    // an NSScrollView content inset here showed up as a black strip above the header
+    // that the per-control geometry check could not see.
+    if (_scroll) {
+        if (_scroll.automaticallyAdjustsContentInsets) {
+            std::printf("[layout] SCROLL INSETS: automatic titlebar adjustment is on\n");
+            problems++;
+        }
+        if (_scroll.contentInsets.top > 0.5) {
+            std::printf("[layout] SCROLL INSETS: top inset %.1f pt leaves a titlebar strip\n",
+                        _scroll.contentInsets.top);
+            problems++;
+        }
+        if (NSMaxY(_scroll.frame) < windowBounds.size.height - 0.5) {
+            std::printf("[layout] SCROLL FRAME: top edge %.0f pt is below window top %.0f pt\n",
+                        NSMaxY(_scroll.frame), windowBounds.size.height);
+            problems++;
+        }
+    } else {
+        std::printf("[layout] NO SCROLL VIEW\n");
+        problems++;
+    }
+    if (!_layoutRoots.firstObject) {
+        std::printf("[layout] NO LAYOUT ROOT\n");
+        problems++;
+    } else {
+        const NSRect document = [(NSView*)_layoutRoots.firstObject bounds];
+        if (document.size.width * _layoutScale > windowBounds.size.width + 0.5 ||
+            document.size.height * _layoutScale > viewportH + 0.5) {
+            std::printf("[layout] SCROLL NEEDED: document %.0fx%.0f scaled x%.3f exceeds viewport\n",
+                        document.size.width, document.size.height, _layoutScale);
+            problems++;
+        }
+    }
     for (NSView* root in _layoutRoots) {
         const NSRect bounds = root.bounds;
         std::printf("[layout] container %.0fx%.0f (%lu controls)\n", bounds.size.width,
@@ -1453,7 +2013,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
         NSArray<NSView*>* siblings = root.subviews;
         for (NSUInteger i = 0; i < siblings.count; ++i) {
             NSView* a = siblings[i];
-            if ([a isKindOfClass:[Rr3BackdropView class]]) continue;
+            if ([a isKindOfClass:[Rr3BackdropView class]] ||
+                (a.tag == kKeyTableTag)) continue;
             NSString* label = @"";
             if ([a isKindOfClass:[NSButton class]]) label = [(NSButton*)a title];
             if ([a isKindOfClass:[NSTextField class]]) label = [(NSTextField*)a stringValue];
@@ -1473,7 +2034,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
             }
             for (NSUInteger j = i + 1; j < siblings.count; ++j) {
                 NSView* b = siblings[j];
-                if ([b isKindOfClass:[Rr3BackdropView class]]) continue;
+                if ([b isKindOfClass:[Rr3BackdropView class]] ||
+                    (b.tag == kKeyTableTag)) continue;
                 if (NSIntersectsRect(a.frame, b.frame)) {
                     std::printf("[layout] OVERLAP: %s vs %s\n",
                                 NSStringFromClass([a class]).UTF8String,
@@ -1669,8 +2231,8 @@ static std::string PopupKey(NSPopUpButton* popup) {
     [alert addButtonWithTitle:@"Restore"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSPopUpButton* picker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 420, 26)
-                                                       pullsDown:NO];
+    NSPopUpButton* picker = MakePopup(NSMakeRect(0, 0, 420, 26)
+                                                       );
     for (const SaveBackupInfo& backup : backups) {
         std::string label = backup.display_label.empty()
             ? backup.path.filename().string() : backup.display_label;

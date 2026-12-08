@@ -17,6 +17,36 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
 
+## What's new in v1.5.1 — launcher redesign
+
+The launcher has been rebuilt around the dark, bordered card treatment: custom dropdown
+fields with chevrons, icon action pills, a table-style **Controls** card, a split
+**Gamepad & Mouse** card, five post-processing controls across one row with live values,
+and blue sliders. Every card uses the same field, button and spacing metrics, so the
+settings read as one interface instead of a stack of stock AppKit controls.
+
+* **Game Data** — version actions are compact icon pills, the two paths share one field
+  width and are vertically centred, and **Get game files…** now sits at the top-right of
+  the card. The download-page note stays below the action row.
+* **Display & graphics** — one even three-column grid: window mode, quality, V-Sync and
+  verbose logs; window size, FPS cap and motion blur; scale, anisotropy and online mode.
+  Each hint sits under the control it explains.
+* **Controls** — a bordered, centred seven-row table with alternating rows and inline
+  key dropdowns, instead of a floating list.
+* **Gamepad & Mouse** — one split card with a divider, keeping the gamepad sliders left
+  and mouse sensitivity/steering/wheel options right.
+* **Post-processing** — AA, MSAA, tonemap, upscaler and texture upscale across the top
+  row, with FOV, sharpening, gamma, contrast and vibrance sliders below and values that
+  update as you drag.
+* **Sizing** — the window opens **maximised inside the usable screen area** (menu bar and
+  Dock stay visible; this is not fullscreen), the two columns widen and stay centred, and
+  **Play / Quit Game / Quit** pin to the bottom-right. The blurred key art runs under the
+  transparent titlebar, so there is no black strip above the header.
+* **No scrolling** — content is sized to the window; Post-processing and About are no longer
+  clipped. Displays shorter than the 794-point design scale the whole layout down to fit.
+
+All v1.5 settings, save restore and upstream v1.5.1 hotfixes are unchanged.
+
 ## What's new in v1.5
 
 ### Display controls and save restore
@@ -157,7 +187,7 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.5.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.5.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** — the **Get game files…** button has both download links, and the port
@@ -219,8 +249,10 @@ system* around it instead:
   multi-line paragraph text all lay out and blit correctly.
 * **Audio** — OpenSL ES implemented on **CoreAudio** through SDL2 (24 kHz stereo).
 * **Network** — libcurl behind a WinHTTP-shaped API; the game runs offline by design.
-* **Launcher** — one scrollable **AppKit** window for game profiles, files, display/graphics
-  options, dual key bindings, mouse/gamepad tuning, save import/export, Discord and credits.
+* **Launcher** — one **AppKit** window that opens maximised to the usable screen area (not
+  fullscreen) and fits its controls without scrolling (v1.5.1), for game profiles, files,
+  display/graphics options, dual key bindings, mouse/gamepad tuning, save import/export,
+  Discord and credits.
   Its **Get game files…** button opens the APK and data-pack download pages in your browser,
   and it checks GitHub at startup and offers the new `.dmg` when a release is newer.
 

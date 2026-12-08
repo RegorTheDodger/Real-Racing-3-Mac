@@ -148,6 +148,7 @@ window:
 ```bash
 RR3_LAUNCHER_LAYOUT_CHECK=1 ./build-mac/rr3_pc   # prints every control + overlap/out-of-bounds count
 RR3_LAUNCHER_LAYOUT_CHECK=1 RR3_LAUNCHER_SNAPSHOT=/tmp/launcher.png ./build-mac/rr3_pc  # also renders it
+RR3_LAUNCHER_LAYOUT_CHECK=1 RR3_LAUNCHER_WINDOW_SIZE=1280x800 ./build-mac/rr3_pc  # fit-test a laptop screen
 ```
 
 The window is parked far off-screen while rendering, so nothing appears on your
@@ -289,16 +290,21 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
 * The launcher stays open while the game runs. Play spawns the game as a child
   process (`--play --config …`) and the footer exposes **Quit Game**; when the child
   exits, the launcher is brought back. Closing the launcher stops the game too.
-* The launcher now follows upstream v1.5.0's feature set in a single scrollable
-  AppKit window: version profiles (`versions/<name>/` with per-profile userdata,
-  libraries, APK and data folder), dual key bindings, mouse steering, gamepad deadzone/
-  sensitivity/rumble, clear-data, post-processing, Discord Rich Presence and the
+* The launcher follows upstream v1.5.0's feature set in a single AppKit window with a
+  redesigned dark card UI: bordered dropdowns, icon action pills, a table-style Controls
+  card, split Gamepad & Mouse card, five post-processing controls per row with live
+  values, and a centred three-column Display & graphics grid. It opens maximised to the
+  usable screen area (not fullscreen) and fits its controls without scrolling; short
+  displays scale the layout down instead, and the blurred backdrop runs under the
+  transparent titlebar. It carries version profiles (`versions/<name>/` with per-profile
+  userdata, libraries, APK and data folder), dual key bindings, mouse steering, gamepad
+  deadzone/sensitivity/rumble, clear-data, post-processing, Discord Rich Presence and the
   About/credits panel. On macOS Discord IPC is a UNIX socket under `$TMPDIR` instead
   of a named pipe. Version profiles sit next to the config file (`--config` parent,
   or `RR3_PORT_BASE_DIR`).
 * The binary is a plain executable. `./mac/make_app.sh --portable <dir>` wraps it in a
   `Real Racing 3.app` (icon, ANGLE dylibs, launcher script) suitable for shipping in the
-  v1.4 `.dmg`; the bundled launcher keeps its config in
+  v1.5.1 `.dmg`; the bundled launcher keeps its config in
   `~/Library/Application Support/Real Racing 3`. `./mac/make_app.sh` with no arguments
   installs a dev-tuned copy into `/Applications` that reuses `run/rr3_pc.ini`. The bundle
   is ad-hoc signed, not notarized.

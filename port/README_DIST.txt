@@ -1,15 +1,42 @@
-Real Racing 3 — Apple Silicon macOS port, v1.5
-=============================================
+Real Racing 3 — Apple Silicon macOS port, v1.5.1
+===============================================
 
 Shared runtime synced with PythonnXD's Real Racing 3 PC Port v1.5.1.
 
 This macOS port is built on PythonnXD's Real Racing 3 PC port:
   https://github.com/PythonnXD/Real-Racing-3-PC-Port
 
+v1.5.1 is a launcher redesign on top of v1.5. Every settings card now uses the dark
+bordered field and pill-button treatment, with custom dropdown chevrons, a table-style
+Controls card, a split Gamepad & Mouse card, five post-processing controls across one row
+with live values, and blue sliders. The Game Data paths are vertically centred and the Get
+game files button sits at the top-right of that card.
+
+The window opens maximised inside the usable screen area (menu bar and Dock stay visible,
+not fullscreen), centres and widens its two columns, pins Play / Quit Game / Quit to the
+bottom-right, and drops the scrollbar at normal sizes, so the bottom of Post-processing and
+the About card are no longer clipped. Short displays scale the whole layout down to fit
+instead of scrolling, and the blurred backdrop runs under the transparent titlebar instead
+of leaving a black strip above the header.
+
 v1.5 exposes the display/performance settings and save restore in the launcher, and adds
 the upstream v1.5.1 hotfixes (banner atlases, in-window MP4 playback, Discord race state).
 It carries every upstream release through v1.5.1 (the Graphic Update plus hotfixes), plus
 the macOS motion-blur pass.
+
+WHAT'S NEW IN 1.5.1
+-------------------
+* Launcher redesign: custom dark bordered dropdowns with chevrons, icon action pills, a
+table-style Controls card with bordered key cells, a split Gamepad & Mouse card, five
+post-processing controls across one row with live values and blue sliders, and a centred
+even grid for Display & graphics.
+* Game Data: both paths use one field width with vertically centred text; Get game files…
+moves to the top-right of the card and its download-page note stays under the action row.
+* Launcher sizing: the window fills the usable screen area (not fullscreen), the two columns
+widen and stay centred, and the footer buttons pin to the bottom-right. Content is sized to
+the window, so Post-processing and About are no longer cut off and no setting needs a
+scrollbar; short displays scale the layout to fit. The blurred backdrop runs under the
+transparent titlebar, so there is no black strip above the header.
 
 WHAT'S NEW IN 1.5
 -----------------
@@ -34,8 +61,8 @@ WHAT'S NEW IN 1.5
 * The launcher stays open while you play. Play starts the game in its own process
   and the footer's Quit Game button stops it; the launcher returns when the game
   exits, ready to play again or change settings.
-* (1.2) Fixed the blank launcher window; the content now renders and scrolls under
-  the fixed footer.
+* (1.2) Fixed the blank launcher window; the content now renders under the fixed footer
+  (1.5.1 sizes it to the window, so the normal case no longer scrolls).
 * Motion blur: per-object velocity-buffer blur with Off / Low / Medium / High in
   the launcher; the window title shows MB:<level> while it runs.
 * Game version profiles: keep several RR3 builds side by side. Each profile has its
