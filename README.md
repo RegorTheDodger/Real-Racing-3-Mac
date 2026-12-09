@@ -4,6 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/RegorTheDodger/Real-Racing-3-Mac)](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases)
 [![Downloads](https://img.shields.io/github/downloads/RegorTheDodger/Real-Racing-3-Mac/total)](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases)
+[![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/2802-real-racing-3/)
 [![License](https://img.shields.io/github/license/RegorTheDodger/Real-Racing-3-Mac)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%20arm64-000000)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C)
@@ -16,6 +17,13 @@ going out over Metal. It boots to the main menu in about 15 seconds and holds **
 > [!WARNING]
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
+
+The port is now listed on **[PlayPorted](https://playported.com/ports/2802-real-racing-3/)**,
+a catalogue of source ports. You can add the badge to your own page with:
+
+```
+[![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/2802-real-racing-3/)
+```
 
 ## What's new in v1.5.1 — launcher redesign
 
@@ -203,6 +211,21 @@ Your APK and data folder are only read. Saves, extracted libraries and settings 
 
 The build is ad-hoc signed, not notarized: if macOS asks you to confirm the first launch of a
 downloaded copy, that is expected — open it from Finder and allow it once.
+
+## Roadmap
+
+What we plan to do next, newest release first. This is a plan, not a promise: the order can
+change, and a finished item ships in the release it belongs to.
+
+| Change | Why | Status |
+| --- | --- | --- |
+| **Install updates from the launcher** | The launcher already finds a newer release. Next it downloads the `.dmg` and replaces the app, instead of opening the release page. | Planned |
+| **Signed and notarized build** | Sign with an Apple Developer ID and notarize the `.dmg`, so macOS stops asking you to confirm the first launch. | Planned |
+| **Free-space check before extracting** | The launcher reads the free space on the target volume and stops before unpacking when the data pack and its extracted folder will not both fit (~13 GB). | Planned |
+| **Motion blur with MSAA** | Give the velocity pass its own target, so a blur level no longer turns MSAA off. | Planned |
+| **Parity with upstream** | Sync each [PythonnXD release](https://github.com/PythonnXD/Real-Racing-3-PC-Port/releases) and port its new settings to the macOS launcher. | Ongoing |
+| **ARMv7 (`armeabi-v7a`) APKs** | The shared code supports them, but Darwin reserves the low 4 GB that 32-bit guest code must map into. macOS still needs an `arm64-v8a` APK. | Blocked, looking for a way |
+| **Intel Macs** | There is no x86-64 build of this port. | Not planned |
 
 ## Requirements
 
