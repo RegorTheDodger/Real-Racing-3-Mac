@@ -25,6 +25,19 @@ a catalogue of source ports. You can add the badge to your own page with:
 [![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/2802-real-racing-3/)
 ```
 
+## What's new in v1.5.2 — window fixes
+
+Two window bugs are fixed. The launcher and the game are otherwise the same as v1.5.1.
+
+* **Borderless** now fills the usable screen area, not the whole display. The menu bar and
+  the Dock stay visible, and the game is no longer drawn underneath them.
+* **Fullscreen** now reaches the display size at once. The old path used native fullscreen,
+  which resized the window to **2408×1506 points on a 1637×1024 display** for about nine
+  seconds; the game was drawn at that larger size, so the UI looked zoomed and clipped.
+* **Tests** — the resize test now checks that the fullscreen window matches the display in
+  pixels, and the window-mode rule lives in one helper that the game loop and the test both
+  read. The old fullscreen path fails that check.
+
 ## What's new in v1.5.1 — launcher redesign
 
 The launcher has been rebuilt around the dark, bordered card treatment: custom dropdown
@@ -195,7 +208,7 @@ link to play it.
 
 ## Install
 
-1. Download the latest `RealRacing3-macOS-v1.5.1.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
+1. Download the latest `RealRacing3-macOS-v1.5.2.dmg` from [Releases](https://github.com/RegorTheDodger/Real-Racing-3-Mac/releases/latest).
 2. Open it and drag **Real Racing 3** into *Applications*.
 3. Launch it once. The launcher asks for:
    * your **APK** — the **Get game files…** button has both download links, and the port

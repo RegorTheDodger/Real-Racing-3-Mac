@@ -3,7 +3,13 @@ Real Racing 3 — Apple Silicon macOS port (v@VERSION@)
 
 WHAT'S NEW IN v@VERSION@
 -----------------------
-This is the launcher redesign: every settings card now uses the dark bordered field and
+v1.5.2 fixes two window bugs. Borderless now fills the usable screen area, so the menu bar
+and the Dock stay visible and the game is not drawn underneath them. Fullscreen now reaches
+the display size at once: the old native fullscreen path resized the window to 2408x1506
+points on a 1637x1024 display for several seconds, which drew the game zoomed and clipped.
+
+The launcher and the game are otherwise the v1.5.1 redesign: every settings card uses the
+dark bordered field and
 pill-button treatment, with custom dropdown chevrons, a table-style Controls card, a split
 Gamepad & Mouse card, five post-processing controls across one row with live values, and
 blue sliders. The launcher opens maximised inside the usable screen area (menu bar and Dock

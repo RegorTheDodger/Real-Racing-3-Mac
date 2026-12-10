@@ -1,10 +1,16 @@
-Real Racing 3 — Apple Silicon macOS port, v1.5.1
+Real Racing 3 — Apple Silicon macOS port, v1.5.2
 ===============================================
 
 Shared runtime synced with PythonnXD's Real Racing 3 PC Port v1.5.1.
 
 This macOS port is built on PythonnXD's Real Racing 3 PC port:
   https://github.com/PythonnXD/Real-Racing-3-PC-Port
+
+v1.5.2 fixes two window bugs. Borderless filled the whole display, so the menu bar and the
+Dock covered the game; it now fills the usable area and leaves both visible. Fullscreen used
+the native fullscreen path, which resized the window to 2408x1506 points on a 1637x1024
+display for several seconds and drew the game zoomed and clipped; it now uses desktop
+fullscreen and reaches the display size at once.
 
 v1.5.1 is a launcher redesign on top of v1.5. Every settings card now uses the dark
 bordered field and pill-button treatment, with custom dropdown chevrons, a table-style
@@ -23,6 +29,14 @@ v1.5 exposes the display/performance settings and save restore in the launcher, 
 the upstream v1.5.1 hotfixes (banner atlases, in-window MP4 playback, Discord race state).
 It carries every upstream release through v1.5.1 (the Graphic Update plus hotfixes), plus
 the macOS motion-blur pass.
+
+WHAT'S NEW IN 1.5.2
+-------------------
+* Borderless mode fills the usable screen area, so the menu bar and the Dock stay visible
+  and the game is not drawn underneath them.
+* Fullscreen reaches the display size at once instead of animating through a window larger
+  than the display (2408x1506 points on a 1637x1024 screen), which drew the game zoomed and
+  clipped for several seconds.
 
 WHAT'S NEW IN 1.5.1
 -------------------
