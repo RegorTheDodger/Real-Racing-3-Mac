@@ -12,18 +12,11 @@
 Real Racing 3 running natively on Apple Silicon. Not a stream, not a VM, not an emulator
 layer: the game's own ARM64 libraries are loaded and executed on your CPU, with the graphics
 going out over Metal. It boots to the main menu in about 15 seconds and holds **~118 FPS** at
-1820×1024, and yes — you can actually race.
+1820×1024 (Tested on MacBook Neo), and yes — you can actually race.
 
 > [!WARNING]
 > **No game files are included.** You need your own Real Racing 3 `arm64-v8a` APK and your own
 > `com.ea.games.r3_row` data folder. This project contains no EA or Firemonkeys code or assets.
-
-The port is now listed on **[PlayPorted](https://playported.com/ports/2802-real-racing-3/)**,
-a catalogue of source ports. You can add the badge to your own page with:
-
-```
-[![Listed on PlayPorted](https://playported.com/badge.svg)](https://playported.com/ports/2802-real-racing-3/)
-```
 
 ## What's new in v1.5.2 — window fixes
 
