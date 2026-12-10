@@ -290,6 +290,13 @@ an `rr3_pc.ini` with absolute paths, the extracted libs/res, `userdata/` and the
 * The launcher stays open while the game runs. Play spawns the game as a child
   process (`--play --config …`) and the footer exposes **Quit Game**; when the child
   exits, the launcher is brought back. Closing the launcher stops the game too.
+* Window modes: **Windowed** is a resizable window, **Borderless** is the same window with no
+  titlebar, sized to the usable area so the menu bar and the Dock stay visible and the game
+  is not drawn underneath them, and **Fullscreen** covers the whole display. On macOS
+  fullscreen uses desktop fullscreen (`SDL_WINDOW_FULLSCREEN_DESKTOP`): the native
+  fullscreen path resized the window to 2408x1506 points on a 1637x1024 display for several
+  seconds, so the game was drawn zoomed and clipped until the window reached the display
+  size.
 * The launcher follows upstream v1.5.0's feature set in a single AppKit window with a
   redesigned dark card UI: bordered dropdowns, icon action pills, a table-style Controls
   card, split Gamepad & Mouse card, five post-processing controls per row with live

@@ -560,13 +560,13 @@ void TestWindowAutoFitAndModes() {
     CHECK(autog.w + 16 <= 1600 && autog.h + 39 <= 860);
     CHECK(autog.x - 8 >= 0 && autog.y - 31 >= 0);
 
-    // 3. Borderless & Fullscreen fill full display bounds (1600x900 at 0,0)
+    // 3. Borderless fills the usable area (menu bar/Dock stay visible), Fullscreen the display
     WindowGeometry bl = ComputeSafeWindowGeometry(
         WindowMode::Borderless, 0, 0,
         0, 0, 1600, 900,
-        0, 0, 1600, 860,
+        0, 25, 1600, 860,
         31, 8, 8, 8);
-    CHECK(bl.x == 0 && bl.y == 0 && bl.w == 1600 && bl.h == 900);
+    CHECK(bl.x == 0 && bl.y == 25 && bl.w == 1600 && bl.h == 860);
 
     WindowGeometry fs = ComputeSafeWindowGeometry(
         WindowMode::Fullscreen, 1920, 1080,
@@ -612,45 +612,47 @@ void TestWindowAutoFitAndModes() {
     outer_h = outer.bottom - outer.top;
 #endif
 
-    // 6. Verify Borderless and Fullscreen transitions reach exact native display pixel dimensions
+    // 6. A borderless window takes the display rect, and fullscreen covers exactly the
+    // display in pixels. Fullscreen goes through the same flag the game builds with.
     SDL_SetWindowBordered(w, SDL_FALSE);
     SDL_SetWindowResizable(w, SDL_FALSE);
     SDL_SetWindowSize(w, full_b.w, full_b.h);
     SDL_SetWindowPosition(w, full_b.x, full_b.y);
     SDL_PumpEvents();
+    int win_pt_w = 0, win_pt_h = 0;
+    SDL_GetWindowSize(w, &win_pt_w, &win_pt_h);
+    CHECK(win_pt_w == full_b.w && win_pt_h == full_b.h);
+
+    // Backing scale of this window (1 on a non-Retina process, 2 on a Retina one).
     int bw = 0, bh = 0;
     SDL_GetWindowSizeInPixels(w, &bw, &bh);
-    CHECK(bw == full_b.w && bh == full_b.h);
+    const double backing = win_pt_w > 0 ? static_cast<double>(bw) / win_pt_w : 1.0;
+    const int exp_fw = static_cast<int>(std::lround(full_b.w * backing));
+    const int exp_fh = static_cast<int>(std::lround(full_b.h * backing));
 
+#ifndef __APPLE__
     SDL_DisplayMode dm{};
     if (SDL_GetDesktopDisplayMode(0, &dm) == 0) {
         SDL_SetWindowDisplayMode(w, &dm);
     }
-    if (SDL_SetWindowFullscreen(w, SDL_WINDOW_FULLSCREEN) != 0) {
+#endif
+    // On macOS the native fullscreen path measured here left a 2408x1506 window on a
+    // 1637x1024 display for several seconds, so the size check below fails if that path
+    // comes back. The flag comes from the same helper the game uses.
+    if (SDL_SetWindowFullscreen(w, FullscreenWindowFlags()) != 0) {
         CHECK(SDL_SetWindowFullscreen(w, SDL_WINDOW_FULLSCREEN_DESKTOP) == 0);
     }
     SDL_PumpEvents();
     int fw = 0, fh = 0;
     SDL_GetWindowSizeInPixels(w, &fw, &fh);
-#ifdef __APPLE__
-    // macOS reports display bounds in points, but sizes a fullscreen window in
-    // native framebuffer pixels, so require full coverage plus the display's
-    // aspect ratio instead of exact point equality.
-    CHECK(fw >= full_b.w && fh >= full_b.h);
-    const long long aspect_l = static_cast<long long>(fw) * full_b.h;
-    const long long aspect_r = static_cast<long long>(fh) * full_b.w;
-    const long long aspect_d = aspect_l > aspect_r ? aspect_l - aspect_r : aspect_r - aspect_l;
-    CHECK(aspect_d <= static_cast<long long>(fw));
-#else
-    CHECK(fw == full_b.w && fh == full_b.h);
-#endif
+    CHECK(std::abs(fw - exp_fw) <= 2 && std::abs(fh - exp_fh) <= 2);
     SDL_SetWindowFullscreen(w, 0);
     SDL_DestroyWindow(w);
 
-    std::printf("  [PASS] test_window_autofit_and_modes (1600x900 clamp=%dx%d auto=%dx%d, host outer=%ldx%ld within usable=%dx%d, borderless=%dx%d, fullscreen=%dx%d)\n",
+    std::printf("  [PASS] test_window_autofit_and_modes (1600x900 clamp=%dx%d auto=%dx%d, host outer=%ldx%ld within usable=%dx%d, borderless=%dx%d, fullscreen=%dx%d expected=%dx%d)\n",
                 clamped.w, clamped.h, autog.w, autog.h,
                 outer_w, outer_h, usable_b.w, usable_b.h,
-                bw, bh, fw, fh);
+                bw, bh, fw, fh, exp_fw, exp_fh);
 }
 
 void TestConfigQualityVerboseAndDistTools() {

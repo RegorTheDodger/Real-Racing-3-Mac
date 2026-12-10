@@ -251,6 +251,16 @@ const char* WindowModeToString(WindowMode mode) {
     return "windowed";
 }
 
+unsigned int FullscreenWindowFlags() {
+#ifdef __APPLE__
+    // SDL_WINDOW_FULLSCREEN_DESKTOP: the display-sized window the port already placed.
+    return 0x00001001u;
+#else
+    // SDL_WINDOW_FULLSCREEN: real fullscreen with a display mode change.
+    return 0x00000001u;
+#endif
+}
+
 QualityPreset ParseQualityPreset(const std::string& val, QualityPreset fallback) {
     std::string low = ToLower(Trim(val));
     if (low == "low" || low == "androidlow") return QualityPreset::Low;
@@ -515,13 +525,26 @@ WindowGeometry ComputeSafeWindowGeometry(WindowMode mode,
         usable_h = display_h;
     }
 
-    if (mode == WindowMode::Borderless || mode == WindowMode::Fullscreen) {
+    if (mode == WindowMode::Fullscreen) {
         WindowGeometry g;
         g.x = display_x;
         g.y = display_y;
         g.w = display_w;
         g.h = display_h;
         if (g.w <= g.h) g.w = g.h + 16;
+        return g;
+    }
+
+    if (mode == WindowMode::Borderless) {
+        // Borderless means no titlebar, not "cover the system bars". It fills the usable
+        // area, so on macOS the menu bar and the Dock stay visible and the game is not
+        // drawn underneath them (the same on Windows with the taskbar).
+        WindowGeometry g;
+        g.x = usable_x;
+        g.y = usable_y;
+        g.w = usable_w;
+        g.h = usable_h;
+        if (g.w <= g.h) g.h = std::max(360, (g.w - 16) & ~1);
         return g;
     }
 

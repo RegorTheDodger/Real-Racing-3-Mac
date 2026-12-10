@@ -172,6 +172,13 @@ struct PcConfig {
 WindowMode ParseWindowMode(const std::string& val, WindowMode fallback = WindowMode::Windowed);
 const char* WindowModeToString(WindowMode mode);
 
+// SDL window flags the game passes to SDL_SetWindowFullscreen for WindowMode::Fullscreen.
+// macOS uses desktop fullscreen (SDL_WINDOW_FULLSCREEN_DESKTOP): the native fullscreen path
+// resized the window to 2408x1506 points on a 1637x1024 display for several seconds, which
+// drew the game zoomed and clipped. A plain value, so this header stays SDL-free; both the
+// game loop and the resize test read it.
+unsigned int FullscreenWindowFlags();
+
 QualityPreset ParseQualityPreset(const std::string& val, QualityPreset fallback = QualityPreset::Ultra);
 const char* QualityPresetToString(QualityPreset preset);
 const char* QualityPresetToDisplayName(QualityPreset preset);

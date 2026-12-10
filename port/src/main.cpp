@@ -657,13 +657,24 @@ int main(int argc, char** argv) {
                 SDL_ShowWindow(win);
             }
             SDL_RaiseWindow(win);
+#ifdef __APPLE__
+            // Desktop fullscreen (see FullscreenWindowFlags): the native fullscreen path
+            // measured here resized the window to 2408x1506 points on a 1637x1024 display
+            // for several seconds, and the game was drawn zoomed and clipped until the
+            // window reached the display size. The window is already borderless at the
+            // display rect above, so a failed request still fills the screen.
+            if (SDL_SetWindowFullscreen(win, FullscreenWindowFlags()) != 0) {
+                std::fprintf(stderr, "[RR3] Fullscreen request failed: %s\n", SDL_GetError());
+            }
+#else
             SDL_DisplayMode desktop_mode{};
             if (SDL_GetDesktopDisplayMode(disp_idx, &desktop_mode) == 0) {
                 SDL_SetWindowDisplayMode(win, &desktop_mode);
             }
-            if (SDL_SetWindowFullscreen(win, SDL_WINDOW_FULLSCREEN) != 0) {
+            if (SDL_SetWindowFullscreen(win, FullscreenWindowFlags()) != 0) {
                 SDL_SetWindowFullscreen(win, SDL_WINDOW_FULLSCREEN_DESKTOP);
             }
+#endif
         }
 
         SDL_PumpEvents();
